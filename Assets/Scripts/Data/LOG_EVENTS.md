@@ -69,11 +69,23 @@
 - **`since_first_seen_s`:** כמה זמן עבר מהמבט הראשון על המפתח ועד הפתרון.
 - **`first_attempt`:** מה ניסה קודם: `stool` / `reach` / `umbrella` / `mop`.
 - **`reach_attempts`:** כמה פעמים משהו נכנס לאזור סביב המפתח.
-- **`stool_visits`:** כמה פעמים נכנס לאזור העמידה ליד השרפרף (רק אחרי Start).
+- **`stool_visits`:** כמה ביקורים היו בנקודת השרפרף כשהשרפרף שם (ראו "ביקור בשרפרף").
 - **`slow_hits`:** מכות בכלי שהיו איטיות מדי להפיל את המפתח.
 - **הוסר:** `tool` (מעולם לא התמלא).
 
 **הוסרו השורות לכל ביקור באזור השרפרף:** `key_stool_zone_enter`, `key_stool_zone_exit`, `key_stool_standable`. נשארת רק הספירה: `stool_visits` למעלה, וב-JSON `stoolZoneEnterCount`, `totalStoolZoneSeconds`, `stoolStandableCount`. ביקורים לפני לחיצת Start (בזמן ההוראות) לא נספרים, ולכן גם לא נרשמים כ-`first_attempt=stool`.
+
+### ביקור בשרפרף (הגדרה מעודכנת)
+ביקור נספר רק כשכל אלה מתקיימים:
+- **הראש** בתוך קופסת האזור (`chair&keymission/zone`) או עד 10 ס"מ ממנה, במישור האופקי. קפסולת השחקן לא נוספת.
+- **השרפרף עצמו** נמצא שם, באותו מרחק.
+- אחרי Start ולפני שהמפתח נפתר.
+
+הביקור נגמר כשהראש או השרפרף מתרחקים יותר מ-20 ס"מ. השוליים ניתנים לשינוי ב-`KeyTaskBridge` (`Visit Enter Margin` / `Visit Exit Margin`).
+
+משפיע על: `stool_visits`, `stoolZoneEnterCount`, `totalStoolZoneSeconds`, `stoolStandableCount`, `triedStool`, `first_attempt=stool`, `in_stool_zone`, `after_stool_zone`. עמידה מתחת למדף בלי שרפרף לא נספרת (הושטת יד עדיין נרשמת ב-`key_reach_attempt`).
+
+**נתונים מריצות קודמות לא ניתנים להשוואה:** אז נספרה כל כניסה של קפסולת השחקן לאזור, גם בלי שרפרף, גם ליד הטוסטר וגם אחרי הפתרון.
 
 אזור המבט במפתח הורחב ל-20° כניסה / 26° יציאה (`chair&keymission.prefab`, `DelayedGazeGlow`).
 

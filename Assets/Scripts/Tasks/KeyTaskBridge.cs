@@ -12,8 +12,8 @@ namespace CognitiveVR.Tasks
     /// Reports HOW the player solved the key-on-the-shelf task: knocking the key
     /// down with a tool (umbrella, mop, ...), or climbing the stool and grabbing
     /// it by hand.
-    /// Purely a subscriber: it listens to the existing KeyKnockZone and
-    /// StoolStandZone events without modifying their behaviour.
+    /// Measurement only: it listens to the existing KeyKnockZone and KeyReachZone
+    /// events and reads StoolStandZone, without modifying their behaviour.
     ///
     /// Drop it on any persistent GameObject (e.g. next to ExperimentDataManager)
     /// and drag the zone references in the Inspector.
@@ -25,10 +25,13 @@ namespace CognitiveVR.Tasks
     ///   key_umbrella_too_slow - tool touched the zone but too slowly to
     ///                           count. value = hit speed (m/s). details carry
     ///                           tool=.
-    ///   (stool zone visits are NOT logged per visit - they are only counted:
+    ///   (stool visits are NOT logged per visit - they are only counted:
     ///    stool_visits in key_task_solved, stoolZoneEnterCount /
-    ///    totalStoolZoneSeconds / stoolStandableCount in the JSON. Visits
-    ///    before the session starts are ignored.)
+    ///    totalStoolZoneSeconds / stoolStandableCount in the JSON.
+    ///    A visit needs BOTH the head and the stool at the stool spot (see
+    ///    IsVisitingStool); nothing counts before Start or after the solve.
+    ///    The StoolStandZone trigger events are not used for counting: the
+    ///    player capsule reaches that trigger from the toaster.)
     ///   key_taken_by_hand     - the key was grabbed directly (stool route).
     ///   key_task_solved       - the task is done. value = t_logger_s. See
     ///                           RegisterSolved for the field list.
@@ -54,7 +57,8 @@ namespace CognitiveVR.Tasks
     ///                           (grabbed:&lt;object&gt; or solved).
     ///   key_reach_attempt     - something (hand, umbrella, ...) entered the reach
     ///                           zone around the key. value = attempt count.
-    ///                           details: obj=|attempt=|in_stool_zone=0|1.
+    ///                           details: obj=|attempt=|in_stool_zone=0|1
+    ///                           (1 = during a stool visit).
     ///
     /// The same data is accumulated into a <see cref="KeyTaskSummary"/> which
     /// ExperimentDataManager embeds in the session summary JSON. Read it via
@@ -78,11 +82,20 @@ namespace CognitiveVR.Tasks
         [Tooltip("After every hand leaves the reach zone, wait this long and check again that the key is still on the shelf before starting the hint countdown (the hand may be carrying the key out).")]
         [SerializeField] private float reachFailGraceSeconds = 0.5f;
 
+        [Header("Stool visit (measurement only)")]
+        [Tooltip("Head used to decide a stool visit. Empty = the gaze tracker's head, else Camera.main.")]
+        [SerializeField] private Transform head;
+        [Tooltip("A visit starts when the head and the stool are both within this horizontal distance (m) of the stool zone box. The player capsule is not added.")]
+        [SerializeField, Min(0f)] private float visitEnterMargin = 0.1f;
+        [Tooltip("A visit ends when either one is farther than this (m). Larger than the enter margin, so standing on the edge doesn't count again and again.")]
+        [SerializeField, Min(0f)] private float visitExitMargin = 0.2f;
+
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
         private readonly KeyTaskSummary _summary = new KeyTaskSummary();
 
         private float _currentZoneEnterAt = -1f;
+        private bool _wasStandable;
         private Coroutine _reachFailRoutine;
 
         private static ExperimentDataManager Manager => ExperimentDataManager.Instance;
@@ -100,16 +113,10 @@ namespace CognitiveVR.Tasks
                 Debug.LogWarning($"[{nameof(KeyTaskBridge)}] No KeyKnockZone assigned.", this);
             }
 
-            if (stoolZone != null)
-            {
-                stoolZone.PlayerEnteredZone += HandleStoolZoneEnter;
-                stoolZone.PlayerExitedZone += HandleStoolZoneExit;
-                stoolZone.StandableChanged += HandleStandableChanged;
-            }
-            else
-            {
+            if (stoolZone == null)
                 Debug.LogWarning($"[{nameof(KeyTaskBridge)}] No StoolStandZone assigned.", this);
-            }
+            else if (stoolZone.Stool == null)
+                Debug.LogWarning($"[{nameof(KeyTaskBridge)}] StoolStandZone has no stand collider; stool visits won't be counted.", this);
 
             if (hintRelay != null)
             {
@@ -139,13 +146,6 @@ namespace CognitiveVR.Tasks
                 keyZone.KeyKnockedByUmbrella -= HandleUmbrellaKnock;
                 keyZone.UmbrellaHitTooSlow -= HandleUmbrellaTooSlow;
                 keyZone.KeyTakenByHand -= HandleTakenByHand;
-            }
-
-            if (stoolZone != null)
-            {
-                stoolZone.PlayerEnteredZone -= HandleStoolZoneEnter;
-                stoolZone.PlayerExitedZone -= HandleStoolZoneExit;
-                stoolZone.StandableChanged -= HandleStandableChanged;
             }
 
             if (hintRelay != null)
@@ -209,10 +209,55 @@ namespace CognitiveVR.Tasks
         // instructions; those visits must not count as an attempt.
         private static bool SessionStarted => Manager != null && Manager.HasSessionStarted;
 
-        private void HandleStoolZoneEnter()
+        private void Start()
         {
-            if (!SessionStarted) return;
+            if (head != null) return;
 
+            var gaze = FindFirstObjectByType<CognitiveVR.Core.GazeObjectTracker>();
+            if (gaze != null) head = gaze.HeadTransform;
+            if (head == null && Camera.main != null) head = Camera.main.transform;
+        }
+
+        private void Update()
+        {
+            bool visiting = IsVisitingStool();
+
+            if (visiting && _currentZoneEnterAt < 0f) BeginStoolVisit();
+            else if (!visiting && _currentZoneEnterAt >= 0f) EndStoolVisit();
+
+            bool standable = visiting && stoolZone.IsStandable;
+            if (standable && !_wasStandable) _summary.stoolStandableCount++;
+            _wasStandable = standable;
+        }
+
+        /// <summary>
+        /// The participant is trying the stool route: their head AND the stool are
+        /// at the stool spot, after Start and while the key is still unsolved.
+        /// </summary>
+        private bool IsVisitingStool()
+        {
+            if (!SessionStarted || Manager.IsLoggingClosed || _summary.solved) return false;
+            if (stoolZone == null || head == null) return false;
+
+            Transform stool = stoolZone.Stool;
+            Collider zone = stoolZone.ZoneCollider;
+            // ClosestPoint on a disabled collider returns the point itself.
+            if (stool == null || zone == null || !zone.enabled || !zone.gameObject.activeInHierarchy)
+                return false;
+
+            float margin = _currentZoneEnterAt >= 0f ? visitExitMargin : visitEnterMargin;
+            return IsNear(zone, head.position, margin) && IsNear(zone, stool.position, margin);
+        }
+
+        /// <summary>Horizontal distance from the zone box only; height is ignored.</summary>
+        private static bool IsNear(Collider zone, Vector3 point, float margin)
+        {
+            Vector3 level = new Vector3(point.x, zone.bounds.center.y, point.z);
+            return (zone.ClosestPoint(level) - level).sqrMagnitude <= margin * margin;
+        }
+
+        private void BeginStoolVisit()
+        {
             _summary.triedStool = true;
             _summary.stoolZoneEnterCount++;
             _currentZoneEnterAt = LoggerNow();
@@ -223,20 +268,20 @@ namespace CognitiveVR.Tasks
             RegisterFirstAttempt("stool");
         }
 
-        private void HandleStoolZoneExit()
+        private void EndStoolVisit()
         {
-            if (_currentZoneEnterAt < 0f) return;
-
-            float visitSeconds = LoggerNow() - _currentZoneEnterAt;
-            if (visitSeconds >= 0f) _summary.totalStoolZoneSeconds += visitSeconds;
+            AddOpenVisitSeconds();
             _currentZoneEnterAt = -1f;
         }
 
-        private void HandleStandableChanged(bool standable)
+        /// <summary>Adds the open visit's time so far to the total, without ending the visit.</summary>
+        private void AddOpenVisitSeconds()
         {
-            if (!standable || !SessionStarted) return;
+            if (_currentZoneEnterAt < 0f) return;
 
-            _summary.stoolStandableCount++;
+            float now = LoggerNow();
+            if (now > _currentZoneEnterAt) _summary.totalStoolZoneSeconds += now - _currentZoneEnterAt;
+            _currentZoneEnterAt = now;
         }
 
         private void HandleTakenByHand()
@@ -408,6 +453,7 @@ namespace CognitiveVR.Tasks
             _summary.solved = true;
             _summary.solvedMethod = method;
             _summary.solvedAt = LoggerNow();
+            EndStoolVisit();
 
             // key_task_solved - one row, value = t_logger_s of the solve.
             //   method             how it was solved: hand (stool route) | umbrella | mop | ...
@@ -415,7 +461,7 @@ namespace CognitiveVR.Tasks
             //   since_first_seen_s seconds from the first look at the key to the solve
             //   first_attempt      first thing tried: stool | reach | umbrella | mop | ...
             //   reach_attempts     times something entered the reach zone around the key
-            //   stool_visits       times the player stepped into the stool stand zone
+            //   stool_visits       times the player was at the stool spot with the stool there
             //   slow_hits          tool hits too slow to knock the key down
             float sessionNow = Manager != null ? Manager.SessionElapsed : -1f;
             Manager?.Log("task", "key_task_solved", logName, _summary.solvedAt,
@@ -446,14 +492,9 @@ namespace CognitiveVR.Tasks
         /// </summary>
         public KeyTaskSummary BuildSummary()
         {
-            // If the session ends while the player is still standing in the
-            // stool zone, close the open visit so the total is honest.
-            if (_currentZoneEnterAt >= 0f)
-            {
-                float open = LoggerNow() - _currentZoneEnterAt;
-                if (open > 0f) _summary.totalStoolZoneSeconds += open;
-                _currentZoneEnterAt = -1f;
-            }
+            // Include a visit still in progress. The visit stays open (this also
+            // runs on app pause, mid-session), so it is not counted twice.
+            AddOpenVisitSeconds();
 
             return _summary;
         }
@@ -480,7 +521,7 @@ namespace CognitiveVR.Tasks
             public List<string> toolsTried = new List<string>(); // distinct tools, in order
 
             // Stool route.
-            public bool triedStool;              // entered the stand zone at least once
+            public bool triedStool;              // at least one visit: head and stool at the stool spot
             public int stoolZoneEnterCount;
             public float firstStoolZoneEnterAt = -1f;
             public float totalStoolZoneSeconds;

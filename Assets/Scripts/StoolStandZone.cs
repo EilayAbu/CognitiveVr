@@ -71,6 +71,27 @@ namespace CognitiveVR.Interaction
         private readonly Dictionary<Collider, bool> _originalEnabled = new Dictionary<Collider, bool>();
         private readonly Dictionary<Collider, int> _originalLayer = new Dictionary<Collider, int>();
 
+        /// <summary>The trigger box that defines the stool spot.</summary>
+        public Collider ZoneCollider => GetComponent<Collider>();
+
+        /// <summary>True while the stool is a valid standing surface.</summary>
+        public bool IsStandable => _standable;
+
+        /// <summary>The stool itself (root of the first stand collider), or null if none is assigned.</summary>
+        public Transform Stool
+        {
+            get
+            {
+                foreach (Collider c in standColliders)
+                {
+                    if (c == null) continue;
+                    Rigidbody body = c.GetComponentInParent<Rigidbody>();
+                    return body != null ? body.transform : c.transform;
+                }
+                return null;
+            }
+        }
+
         private void Reset()
         {
             Collider col = GetComponent<Collider>();

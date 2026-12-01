@@ -41,11 +41,11 @@ namespace CognitiveVR.Tasks
     ///   rain_task_complete       - both parts done. value = seconds since start,
     ///                              details carry the completion order.
     ///
-    /// Window hand contact (object = windowLogName), from the ISDK interactables
-    /// under the window, aggregated so HandGrab + Grab interactables on several
-    /// handles still give one clean pair:
-    ///   rain_task_window_touch      - hand entered grab range (Hover) of the window.
-    ///   rain_task_window_touch_end  - hand left. value = touch duration.
+    /// Window grab (object = windowLogName), from the Select state of the ISDK
+    /// interactables under the window, aggregated so HandGrab + Grab interactables
+    /// on several handles still give one clean pair. Hover is deliberately ignored:
+    /// the controller GrabInteractor hovers the nearest GrabInteractable at any
+    /// distance, so Hover is not evidence of contact.
     ///   rain_task_window_grab       - window grabbed (Select).
     ///   rain_task_window_release    - window released. value = held seconds,
     ///                                 details carry the angle change while held.
@@ -69,7 +69,7 @@ namespace CognitiveVR.Tasks
         [Tooltip("Name used in the 'object' column of the CSV rows.")]
         [SerializeField] private string logName = "RainTask";
 
-        [Tooltip("Name used in the 'object' column of the window touch/grab rows. Keep it identical to the window's ItemUsageTracker / gaze name so the rows join.")]
+        [Tooltip("Name used in the 'object' column of the window grab/release rows. Keep it identical to the window's ItemUsageTracker / gaze name so the rows join.")]
         [SerializeField] private string windowLogName = "Window";
 
         [Header("Puddle spawn")]
@@ -82,13 +82,10 @@ namespace CognitiveVR.Tasks
 
         private bool _completeLogged;
 
-        // Window hand contact, aggregated over every interactable on the window.
+        // Window grab, aggregated over every interactable on the window.
         private readonly Dictionary<IInteractableView, InteractableState> _windowViews =
             new Dictionary<IInteractableView, InteractableState>();
-        private bool _windowTouching;
         private bool _windowGrabbing;
-        private bool _grabbedDuringTouch;
-        private float _touchStartedAt;
         private float _grabStartedAt;
         private float _grabStartAngle;
 
@@ -108,7 +105,7 @@ namespace CognitiveVR.Tasks
                 }
 
                 if (_windowViews.Count == 0)
-                    Debug.LogWarning($"[{nameof(WindowPuddleTaskBridge)}] No IInteractableView found under '{windowController.name}' - window touch/grab will not be logged.", this);
+                    Debug.LogWarning($"[{nameof(WindowPuddleTaskBridge)}] No IInteractableView found under '{windowController.name}' - window grab will not be logged.", this);
             }
         }
 
@@ -273,61 +270,27 @@ namespace CognitiveVR.Tasks
 
         /// <summary>
         /// One interactable on the window changed state. Re-derives the aggregate
-        /// touching / grabbing flags and logs only when one of them flips.
+        /// grabbing flag (Select on any view) and logs only when it flips.
         /// </summary>
         private void HandleWindowViewStateChanged(InteractableStateChangeArgs args)
         {
             foreach (IInteractableView view in new List<IInteractableView>(_windowViews.Keys))
                 _windowViews[view] = view.State;
 
-            bool touching = false;
             bool grabbing = false;
             foreach (InteractableState state in _windowViews.Values)
             {
-                if (state == InteractableState.Hover || state == InteractableState.Select)
-                    touching = true;
                 if (state == InteractableState.Select)
                     grabbing = true;
             }
 
-            // Order matters for readable rows: touch before grab, release before touch end.
-            if (touching && !_windowTouching) BeginWindowTouch();
             if (grabbing && !_windowGrabbing) BeginWindowGrab();
             if (!grabbing && _windowGrabbing) EndWindowGrab();
-            if (!touching && _windowTouching) EndWindowTouch();
-        }
-
-        private void BeginWindowTouch()
-        {
-            _windowTouching = true;
-            _grabbedDuringTouch = false;
-            _touchStartedAt = Now();
-
-            _summary.windowTouchCount++;
-            if (_summary.firstWindowTouchAt < 0f)
-                _summary.firstWindowTouchAt = _touchStartedAt;
-
-            Manager?.Log("task", "rain_task_window_touch", windowLogName, null,
-                $"touch_number={_summary.windowTouchCount}" +
-                $"|angle_deg={WindowAngle().ToString("F1", Inv)}" +
-                $"|window_open={(WindowOpen() ? 1 : 0)}" +
-                $"|since_task_start_s={SinceStart(_touchStartedAt).ToString("F2", Inv)}");
-        }
-
-        private void EndWindowTouch()
-        {
-            _windowTouching = false;
-            float touchSeconds = Mathf.Max(0f, Now() - _touchStartedAt);
-
-            Manager?.Log("task", "rain_task_window_touch_end", windowLogName, touchSeconds,
-                $"touch_s={touchSeconds.ToString("F2", Inv)}" +
-                $"|grabbed={(_grabbedDuringTouch ? 1 : 0)}");
         }
 
         private void BeginWindowGrab()
         {
             _windowGrabbing = true;
-            _grabbedDuringTouch = true;
             _grabStartedAt = Now();
             _grabStartAngle = WindowAngle();
 
@@ -488,10 +451,8 @@ namespace CognitiveVR.Tasks
             public float windowClosedAt = -1f;
             public float timeToCloseWindow = -1f;
 
-            // Window hand contact (touch = ISDK hover in grab range, grab = select).
-            public int windowTouchCount;
+            // Window grab (ISDK Select on any window interactable).
             public int windowGrabCount;
-            public float firstWindowTouchAt = -1f;
             public float firstWindowGrabAt = -1f;
             public float totalWindowHoldSeconds;
 
