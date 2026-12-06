@@ -26,6 +26,12 @@ namespace CognitiveVR.Phone
     ///   phone_msg_never_opened- written once at session end for a message that
     ///                           arrived and was never opened, so a message the
     ///                           participant ignored is explicit in the data.
+    ///   phone_msg_read        - the message counted as read (see "Read" below).
+    ///
+    /// "Read": with a <see cref="PhoneGazeOverride"/> the phone must be within
+    /// its angle and distance of the head (method=head_angle); without one, the
+    /// gaze ray must hit an object named in Phone Gaze Names (method=gaze_ray).
+    /// The rows carry the head pitch (positive = looking down).
     /// The same numbers accumulate into a <see cref="PhoneMessagesSummary"/>
     /// that ExperimentDataManager embeds in the session summary JSON.
     /// </summary>
@@ -53,6 +59,8 @@ namespace CognitiveVR.Phone
         [SerializeField] private string[] _phoneGazeNames = { "Phone", "Phone Gaze" };
         [Tooltip("Seconds of head gaze on the phone while a message is open before it counts as read (phone_msg_read).")]
         [SerializeField] private float _readThresholdSeconds = 1.5f;
+        [Tooltip("Head-direction read detection. While set and enabled it replaces the gaze-name check above and its own read threshold is used. Empty = looked up on this object and under the phone.")]
+        [SerializeField] private PhoneGazeOverride _gazeOverride;
 
         [Header("Umbrella vs. Rain Alert")]
         [Tooltip("Backpack item name of the umbrella (InventoryItemMetaBridge = GameObject name).")]
@@ -161,8 +169,27 @@ namespace CognitiveVR.Phone
         // "Read" = head gaze on the phone while the message is on screen
         // ------------------------------------------------------------------ //
 
+        private bool UseGazeOverride => _gazeOverride != null && _gazeOverride.isActiveAndEnabled;
+
+        private float ReadThreshold => UseGazeOverride ? _gazeOverride.ReadThresholdSeconds : _readThresholdSeconds;
+
+        private string ReadMethod => UseGazeOverride ? "head_angle" : "gaze_ray";
+
+        /// <summary>Head pitch in degrees, positive = looking down.</summary>
+        private float HeadPitch
+        {
+            get
+            {
+                if (UseGazeOverride) return _gazeOverride.HeadPitchDegrees;
+                Camera cam = Camera.main;
+                return cam != null ? Mathf.DeltaAngle(0f, cam.transform.eulerAngles.x) : 0f;
+            }
+        }
+
         private bool IsLookingAtPhone()
         {
+            if (UseGazeOverride) return _gazeOverride.Sample();
+
             GazeObjectTracker gaze = GazeObjectTracker.Instance;
             if (gaze == null || _phoneGazeNames == null) return false;
 
@@ -184,21 +211,34 @@ namespace CognitiveVR.Phone
 
             MessageStats stats = tracker.Stats;
             float dt = Time.unscaledDeltaTime;
+            float pitch = HeadPitch;
             tracker.GazeThisOpen += dt;
+            tracker.PitchSumThisOpen += pitch * dt;
+            tracker.PitchSum += pitch * dt;
             stats.gazeWhileOpenSeconds += dt;
+            stats.watchPitchAvgDegrees = tracker.PitchSum / stats.gazeWhileOpenSeconds;
 
-            if (stats.read || stats.gazeWhileOpenSeconds < _readThresholdSeconds) return;
+            if (stats.read || stats.gazeWhileOpenSeconds < ReadThreshold) return;
 
             float now = LoggerNow();
             stats.read = true;
             stats.readAt = now;
             stats.readAtSession = ResolveSessionTime();
+            stats.readMethod = ReadMethod;
+            stats.headPitchAtReadDegrees = pitch;
 
             float sinceOpen = Mathf.Max(0f, now - tracker.OpenStartedAt);
             float sinceArrival = stats.arrivedAt >= 0f ? Mathf.Max(0f, now - stats.arrivedAt) : -1f;
 
             Manager?.Log("task", "phone_msg_read", tracker.LogName, stats.gazeWhileOpenSeconds,
-                $"threshold_s={_readThresholdSeconds.ToString("F2", Inv)}" +
+                $"threshold_s={ReadThreshold.ToString("F2", Inv)}" +
+                $"|method={ReadMethod}" +
+                $"|head_pitch_deg={pitch.ToString("F1", Inv)}" +
+                $"|watch_pitch_avg_deg={stats.watchPitchAvgDegrees.ToString("F1", Inv)}" +
+                (UseGazeOverride
+                    ? $"|angle_deg={_gazeOverride.AngleDegrees.ToString("F1", Inv)}" +
+                      $"|dist_m={_gazeOverride.DistanceMeters.ToString("F2", Inv)}"
+                    : "") +
                 $"|since_open_s={sinceOpen.ToString("F2", Inv)}" +
                 (sinceArrival >= 0f ? $"|since_arrival_s={sinceArrival.ToString("F2", Inv)}" : "") +
                 $"|t_session_s={stats.readAtSession.ToString("F2", Inv)}");
@@ -264,6 +304,7 @@ namespace CognitiveVR.Phone
 
             tracker.OpenStartedAt = now;
             tracker.GazeThisOpen = 0f;
+            tracker.PitchSumThisOpen = 0f;
             stats.openCount++;
             stats.stillOpenAtEnd = true;
 
@@ -308,6 +349,7 @@ namespace CognitiveVR.Phone
                     ? $"|open_s={openSeconds.ToString("F2", Inv)}"
                     : "|open_not_recorded=1") +
                 $"|gaze_while_open_s={tracker.GazeThisOpen.ToString("F2", Inv)}" +
+                WatchPitchSuffix(tracker) +
                 $"|read={(stats.read ? 1 : 0)}");
         }
 
@@ -323,6 +365,14 @@ namespace CognitiveVR.Phone
             tracker.Stats.totalOpenSeconds = tracker.CommittedOpenSeconds + window;
             if (window > tracker.Stats.longestOpenSeconds)
                 tracker.Stats.longestOpenSeconds = window;
+        }
+
+        /// <summary>"|watch_pitch_avg_deg=" over this open window's watching time, or "" if none.</summary>
+        private static string WatchPitchSuffix(MessageTracker tracker)
+        {
+            if (tracker.GazeThisOpen <= 0f) return "";
+            float avg = tracker.PitchSumThisOpen / tracker.GazeThisOpen;
+            return $"|watch_pitch_avg_deg={avg.ToString("F1", Inv)}";
         }
 
         /// <summary>Closes the current open window and returns its length, or -1.</summary>
@@ -370,6 +420,7 @@ namespace CognitiveVR.Phone
                     $"open_count={stats.openCount}" +
                     $"|total_open_s={stats.totalOpenSeconds.ToString("F2", Inv)}" +
                     $"|gaze_while_open_s={tracker.GazeThisOpen.ToString("F2", Inv)}" +
+                    WatchPitchSuffix(tracker) +
                     $"|read={(stats.read ? 1 : 0)}" +
                     "|closed_by=session_end");
             }
@@ -380,7 +431,8 @@ namespace CognitiveVR.Phone
                 Manager?.Log("task", "phone_msg_never_read", tracker.LogName, stats.gazeWhileOpenSeconds,
                     $"opened={(stats.opened ? 1 : 0)}" +
                     $"|gaze_while_open_s={stats.gazeWhileOpenSeconds.ToString("F2", Inv)}" +
-                    $"|threshold_s={_readThresholdSeconds.ToString("F2", Inv)}");
+                    $"|threshold_s={ReadThreshold.ToString("F2", Inv)}" +
+                    $"|method={ReadMethod}");
             }
 
             if (!stats.arrived || stats.opened) return;
@@ -598,6 +650,11 @@ namespace CognitiveVR.Phone
 #endif
             }
 
+            if (_gazeOverride == null)
+                _gazeOverride = GetComponent<PhoneGazeOverride>();
+            if (_gazeOverride == null && _phone != null)
+                _gazeOverride = _phone.GetComponentInChildren<PhoneGazeOverride>();
+
             if (_notificationManager == null && _phone != null)
                 _notificationManager = _phone.NotificationManager != null
                     ? _phone.NotificationManager
@@ -629,6 +686,10 @@ namespace CognitiveVR.Phone
             public float CommittedOpenSeconds;
             /// <summary>Gaze-on-phone seconds during the current/last open window.</summary>
             public float GazeThisOpen;
+            /// <summary>Sum of head pitch x seconds while watching, this open window.</summary>
+            public float PitchSumThisOpen;
+            /// <summary>Sum of head pitch x seconds while watching, all opens.</summary>
+            public float PitchSum;
 
             public MessageTracker(string logName, MessageStats stats)
             {
@@ -669,6 +730,12 @@ namespace CognitiveVR.Phone
             public bool read;
             public float readAt = -1f;
             public float readAtSession = -1f;
+            /// <summary>"head_angle" (PhoneGazeOverride) or "gaze_ray". Empty until read.</summary>
+            public string readMethod = "";
+            /// <summary>Head pitch when it counted as read, degrees, positive = down.</summary>
+            public float headPitchAtReadDegrees;
+            /// <summary>Average head pitch while watching the phone with this message open.</summary>
+            public float watchPitchAvgDegrees;
         }
 
         [Serializable]

@@ -37,15 +37,16 @@ namespace CognitiveVR.Tasks
     ///                           RegisterSolved for the field list.
     ///   key_first_seen        - the player looked at the key for the first
     ///                           time (after Start). This starts the hint
-    ///                           countdown unless a failed reach already did.
+    ///                           countdown unless a reach already did.
     ///                           value = logger time. details carry distance_m=
     ///                           and hint_delay_s= (seconds until the first hint).
-    ///   key_hint_countdown_started - a failed reach started the hint countdown
-    ///                           before any gaze did: every tracked hand left the
-    ///                           KeyReachZone while the key was still on the shelf.
+    ///   key_hint_countdown_started - a reach started the hint countdown before
+    ///                           any gaze did: a tracked hand reached the
+    ///                           KeyReachZone (or was raised above the head under
+    ///                           it) while the key was still on the shelf.
     ///                           Logged once at most; not logged when gaze started it.
     ///                           value = logger time. details: source=reach|
-    ///                           seconds_inside=|hint_delay_s=.
+    ///                           hand=|hint_delay_s=.
     ///   key_hint_started      - the hint delay elapsed; chair (and umbrella)
     ///                           started glowing (first hint).
     ///                           details: hint=glow|since_first_seen_s=.
@@ -79,8 +80,8 @@ namespace CognitiveVR.Tasks
         [Tooltip("Name used in the 'object' column of the CSV rows.")]
         [SerializeField] private string logName = "KeyTask";
 
-        [Tooltip("After every hand leaves the reach zone, wait this long and check again that the key is still on the shelf before starting the hint countdown (the hand may be carrying the key out).")]
-        [SerializeField] private float reachFailGraceSeconds = 0.5f;
+        [Tooltip("Write initiative_measurment = true on key_reach_attempt rows (something entered the KeyReachZone after Start). Other key rows leave the column empty.")]
+        [SerializeField] private bool reachCountsAsInitiative = true;
 
         [Header("Stool visit (measurement only)")]
         [Tooltip("Head used to decide a stool visit. Empty = the gaze tracker's head, else Camera.main.")]
@@ -94,9 +95,10 @@ namespace CognitiveVR.Tasks
 
         private readonly KeyTaskSummary _summary = new KeyTaskSummary();
 
+        private ChairNudge _nudger;
+
         private float _currentZoneEnterAt = -1f;
         private bool _wasStandable;
-        private Coroutine _reachFailRoutine;
 
         private static ExperimentDataManager Manager => ExperimentDataManager.Instance;
 
@@ -126,6 +128,9 @@ namespace CognitiveVR.Tasks
                 hintRelay.HintsStopped += HandleHintsStopped;
                 hintRelay.ChairNudgeSkipped += HandleChairNudgeSkipped;
 
+                _nudger = hintRelay.Nudger;
+                if (_nudger != null) _nudger.InchFinished += HandleChairInched;
+
                 // No hints during the instructions. No manager = no gate, so a
                 // scene without one still gets its hints.
                 hintRelay.CanStartCountdown = () => Manager == null || Manager.HasSessionStarted;
@@ -134,7 +139,7 @@ namespace CognitiveVR.Tasks
             if (reachZone != null)
             {
                 reachZone.ReachAttempt += HandleReachAttempt;
-                reachZone.HandsLeftZone += HandleHandsLeftReachZone;
+                reachZone.HandEnteredZone += HandleHandEnteredReachZone;
             }
         }
 
@@ -158,14 +163,17 @@ namespace CognitiveVR.Tasks
                 hintRelay.CanStartCountdown = null;
             }
 
+            if (_nudger != null)
+            {
+                _nudger.InchFinished -= HandleChairInched;
+                _nudger = null;
+            }
+
             if (reachZone != null)
             {
                 reachZone.ReachAttempt -= HandleReachAttempt;
-                reachZone.HandsLeftZone -= HandleHandsLeftReachZone;
+                reachZone.HandEnteredZone -= HandleHandEnteredReachZone;
             }
-
-            // Coroutines stop with the component; forget the handle too.
-            _reachFailRoutine = null;
         }
 
         // ------------------------------------------------------------------ //
@@ -303,7 +311,7 @@ namespace CognitiveVR.Tasks
             _summary.firstKeySeenAt = LoggerNow();
 
             // The relay starts the countdown right after this event unless a
-            // failed reach already did.
+            // reach already did.
             if (hintRelay != null && !hintRelay.IsCountdownStarted)
             {
                 _summary.hintCountdownStartedAt = _summary.firstKeySeenAt;
@@ -328,7 +336,25 @@ namespace CognitiveVR.Tasks
             _summary.chairNudgeCount = count;
 
             Manager?.Log("task", "key_hint_chair_nudge", logName, count,
-                $"nudge={count}" + SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
+                $"nudge={count}" +
+                (_nudger != null
+                    ? $"|dist_to_snap_m={_nudger.DistanceToTarget.ToString("F2", Inv)}" +
+                      $"|planned_inch_m={_nudger.PlannedInchMeters.ToString("F2", Inv)}"
+                    : "") +
+                SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
+        }
+
+        private void HandleChairInched(float movedMeters, float leftMeters, string stopReason)
+        {
+            _summary.chairInchedMeters += movedMeters;
+            _summary.chairDistanceToSnapAfterInch = leftMeters;
+
+            Manager?.Log("task", "key_hint_chair_inched", logName, movedMeters,
+                $"moved_m={movedMeters.ToString("F2", Inv)}" +
+                $"|left_m={leftMeters.ToString("F2", Inv)}" +
+                $"|stopped={(string.IsNullOrEmpty(stopReason) ? "done" : stopReason)}" +
+                $"|nudge={_summary.chairNudgeCount}" +
+                SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
         }
 
         private void HandleChairNudgeSkipped(int countSoFar)
@@ -355,43 +381,28 @@ namespace CognitiveVR.Tasks
                 $"|nudges={_summary.chairNudgeCount}");
         }
 
-        // Every tracked hand left the reach zone. If the key is still on the
-        // shelf, that was a failed reach and starts the hint countdown (no-op
-        // if gaze already started it). Tools leaving the zone don't count.
-        private void HandleHandsLeftReachZone(float secondsInside)
+        // A tracked hand reached toward the key (into the reach zone, or raised
+        // under it). While the key is still on the shelf this starts the hint
+        // countdown (no-op if gaze already started it). Tools don't count.
+        private void HandleHandEnteredReachZone(string handName)
         {
-            if (!CanTreatAsFailedReach()) return;
-            if (_reachFailRoutine != null) return; // one check at a time
-
-            _reachFailRoutine = StartCoroutine(ConfirmFailedReach(secondsInside));
-        }
-
-        private IEnumerator ConfirmFailedReach(float secondsInside)
-        {
-            // The hand may be carrying the key out: give the knock zone time
-            // to report KeyTakenByHand before deciding.
-            if (reachFailGraceSeconds > 0f)
-                yield return new WaitForSeconds(reachFailGraceSeconds);
-
-            _reachFailRoutine = null;
-
-            if (!CanTreatAsFailedReach()) yield break;
-            if (!hintRelay.StartCountdown("reach")) yield break;
+            if (!CanStartHintsFromReach()) return;
+            if (!hintRelay.StartCountdown("reach")) return;
 
             _summary.hintCountdownStartedAt = LoggerNow();
             _summary.hintCountdownSource = "reach";
 
             Manager?.Log("task", "key_hint_countdown_started", logName, _summary.hintCountdownStartedAt,
                 $"source=reach" +
-                $"|seconds_inside={secondsInside.ToString("F2", Inv)}" +
+                $"|hand={handName}" +
                 $"|hint_delay_s={hintRelay.HintDelaySeconds.ToString("F1", Inv)}");
         }
 
         /// <summary>
-        /// True while a failed reach may still start the hints: the session has
+        /// True while a reach may still start the hints: the session has
         /// started, the key is still on the shelf and the countdown hasn't begun.
         /// </summary>
-        private bool CanTreatAsFailedReach()
+        private bool CanStartHintsFromReach()
         {
             if (hintRelay == null || hintRelay.IsCountdownStarted) return false;
             if (!SessionStarted || _summary.solved) return false;
@@ -412,10 +423,12 @@ namespace CognitiveVR.Tasks
 
             RegisterFirstAttempt("reach");
 
+            // Reaching for the key is initiative: tag the row (only this row type).
             Manager?.Log("task", "key_reach_attempt", logName, count,
                 $"obj={objectName}" +
                 $"|attempt={count}" +
-                $"|in_stool_zone={(_currentZoneEnterAt >= 0f ? 1 : 0)}");
+                $"|in_stool_zone={(_currentZoneEnterAt >= 0f ? 1 : 0)}",
+                reachCountsAsInitiative ? true : (bool?)null);
         }
 
         // ------------------------------------------------------------------ //
@@ -534,6 +547,8 @@ namespace CognitiveVR.Tasks
             public float hintGlowAt = -1f;       // chair/umbrella glow turned on
             public int chairNudgeCount;          // times the chair wiggled
             public int chairNudgeSkippedCount;   // scheduled wiggles that did not happen
+            public float chairInchedMeters;      // total distance the nudges slid the chair toward its snap zone
+            public float chairDistanceToSnapAfterInch = -1f; // horizontal distance to the snap anchor after the last inch
 
             // Hand reach attempts at the key.
             public int reachAttemptCount;

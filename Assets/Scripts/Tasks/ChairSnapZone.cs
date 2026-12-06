@@ -43,6 +43,9 @@ namespace CognitiveVR.Tasks
         private bool _isFrozen;
         private bool _raisedOnSnapped;
 
+        /// <summary>Pose the chair snaps to (this transform when no anchor is set).</summary>
+        public Transform SnapAnchor => _snapAnchor != null ? _snapAnchor : transform;
+
         /// <summary>True while a chair is currently tracked inside this zone.</summary>
         public bool IsTrackingChair => _chair != null;
 

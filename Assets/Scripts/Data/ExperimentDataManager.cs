@@ -630,6 +630,17 @@ namespace CognitiveVR.Data
         /// </summary>
         public void Log(string category, string eventName, string objectName, float? value, string details)
         {
+            Log(category, eventName, objectName, value, details, null);
+        }
+
+        /// <summary>
+        /// Same as <see cref="Log(string,string,string,float?,string)"/>, but sets
+        /// this row's initiative_measurment column directly (true/false) instead
+        /// of looking it up from the object's ItemUsageTracker. Null = look it up.
+        /// For task rows that are not items, e.g. key_reach_attempt.
+        /// </summary>
+        public void Log(string category, string eventName, string objectName, float? value, string details, bool? initiative)
+        {
             if (_loggingClosed)
             {
                 // Deliberately noisy: if something is still firing after the exit
@@ -639,14 +650,14 @@ namespace CognitiveVR.Data
                 return;
             }
 
-            WriteRow(category, eventName, objectName, value, details);
+            WriteRow(category, eventName, objectName, value, details, initiative);
         }
 
         /// <summary>
         /// Unconditional row write. Bypasses the post-session gate, so only
         /// logger bookkeeping (logger_stop) should use it.
         /// </summary>
-        private void WriteRow(string category, string eventName, string objectName, float? value, string details)
+        private void WriteRow(string category, string eventName, string objectName, float? value, string details, bool? initiativeOverride = null)
         {
             StreamWriter target = SelectWriter(category);
             if (target == null) return;
@@ -668,7 +679,9 @@ namespace CognitiveVR.Data
             // "true"/"false" for a known item row, "" for rows with no item
             // (session, pose, custom). Matches the two trailing header columns.
             string bagCollection = BagCollectionColumnFor(objectName);
-            string initiative = InitiativeColumnFor(objectName);
+            string initiative = initiativeOverride.HasValue
+                ? (initiativeOverride.Value ? "true" : "false")
+                : InitiativeColumnFor(objectName);
 
             target.WriteLine(string.Join(",",
                 Esc(realTime), Esc(tLogger), Esc(tSession), Esc(wallClock),

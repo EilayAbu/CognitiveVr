@@ -135,6 +135,9 @@ namespace CognitiveVR.Interaction
         public string CountdownSource => _countdownSource;
         public bool IsTargetEnabled => _targetGazeGlow != null && _targetGazeGlow.enabled;
         public bool AreGlowsEnabled => _glowsEnabled;
+
+        /// <summary>The nudge driven by this relay, or null.</summary>
+        public ChairNudge Nudger => _nudge;
         public int NudgeCount => _nudgeCount;
         /// <summary>Seconds between the first look at the key and the first hint (glow).</summary>
         public float HintDelaySeconds => _delaySeconds;

@@ -9000,6 +9000,12 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 532398155994891255, guid: 46062098088f9a5468d8d180f6bc079f, type: 3}
       insertIndex: -1
       addedObject: {fileID: 541552418}
+    - targetCorrespondingSourceObject: {fileID: 532398155994891255, guid: 46062098088f9a5468d8d180f6bc079f, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 541552420}
+    - targetCorrespondingSourceObject: {fileID: 532398155994891255, guid: 46062098088f9a5468d8d180f6bc079f, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 541552421}
     - targetCorrespondingSourceObject: {fileID: 768957003056262984, guid: 46062098088f9a5468d8d180f6bc079f, type: 3}
       insertIndex: -1
       addedObject: {fileID: 1903802755}
@@ -9145,6 +9151,44 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   enableDebugLogs: 0
+--- !u!114 &541552420
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 541552413}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5fa07cb734a0c754c857a5a06458a965, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CognitiveVR.Interaction.GazeGlow
+  _headTransformOverride: {fileID: 1080199422}
+  _enterAngleDegrees: 20
+  _exitAngleDegrees: 28
+  _useDistanceLimit: 1
+  _maxDistance: 15.47
+  _gazePoint: {fileID: 0}
+  _outline: {fileID: 541552421}
+  _verboseLogs: 0
+--- !u!114 &541552421
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 541552413}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5fea29bb7c508c244a1f805a5fd3fc4d, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Outline
+  outlineMode: 0
+  outlineColor: {r: 1, g: 0.9607843, b: 0, a: 1}
+  outlineWidth: 10
+  precomputeOutline: 0
+  bakeKeys: []
+  bakeValues: []
 --- !u!114 &554292727
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -13610,7 +13654,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!114 &790609520
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -18795,7 +18839,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!224 &1109196391
 RectTransform:
   m_ObjectHideFlags: 0
@@ -28104,7 +28148,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1609288934
 RectTransform:
   m_ObjectHideFlags: 0
@@ -35071,7 +35115,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Outline
   outlineMode: 0
-  outlineColor: {r: 1, g: 1, b: 1, a: 1}
+  outlineColor: {r: 1, g: 0.9607843, b: 0, a: 1}
   outlineWidth: 10
   precomputeOutline: 0
   bakeKeys: []
@@ -57391,6 +57435,7 @@ MonoBehaviour:
   - Phone
   - Phone Gaze
   _readThresholdSeconds: 1.5
+  _gazeOverride: {fileID: 7383544786289253050}
   _umbrellaItemName: umbrella
   _backpack: {fileID: 0}
   _verboseLogs: 1
@@ -58524,10 +58569,14 @@ PrefabInstance:
       propertyPath: m_LocalPosition.z
       value: -0.949
       objectReference: {fileID: 0}
-    - target: {fileID: 622383744777949335, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+    - target: {fileID: 622383744777949336, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _headTransformOverride
       value: 
       objectReference: {fileID: 1080199422}
+    - target: {fileID: 1276302980159205018, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 11d869c113ae8474386381042fd94470, type: 2}
     - target: {fileID: 1516229641574428540, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _maxNudges
       value: 1
@@ -58542,12 +58591,16 @@ PrefabInstance:
       objectReference: {fileID: 1080199422}
     - target: {fileID: 1516229641574428540, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _extraTargets.Array.size
-      value: 1
+      value: 2
       objectReference: {fileID: 0}
     - target: {fileID: 1516229641574428540, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _extraTargets.Array.data[0].glow
       value: 
       objectReference: {fileID: 1926970131}
+    - target: {fileID: 1516229641574428540, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: _extraTargets.Array.data[1].glow
+      value: 
+      objectReference: {fileID: 541552420}
     - target: {fileID: 1930232080957122054, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: m_LocalPosition.x
       value: 0.502
@@ -58596,6 +58649,10 @@ PrefabInstance:
       propertyPath: m_Center.y
       value: -0.06862572
       objectReference: {fileID: 0}
+    - target: {fileID: 3258505074174441644, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: 11d869c113ae8474386381042fd94470, type: 2}
     - target: {fileID: 3408644674309864934, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: newMaxStep
       value: 0.6
@@ -58615,6 +58672,14 @@ PrefabInstance:
     - target: {fileID: 3673037496395244702, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: m_LocalPosition.z
       value: -1.439
+      objectReference: {fileID: 0}
+    - target: {fileID: 3717295600852783046, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: outlineColor.b
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 3717295600852783046, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: outlineColor.g
+      value: 0.9607843
       objectReference: {fileID: 0}
     - target: {fileID: 3787894412627917875, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: m_Name
@@ -58696,6 +58761,10 @@ PrefabInstance:
       propertyPath: bagCollectionMeasurement
       value: 1
       objectReference: {fileID: 0}
+    - target: {fileID: 5589430278072807227, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: c4ea84f7f304bb946a55175103634353, type: 2}
     - target: {fileID: 6035962161384970226, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _whenUnselect.m_PersistentCalls.m_Calls.Array.size
       value: 1
@@ -58824,6 +58893,10 @@ PrefabInstance:
       propertyPath: m_IsActive
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: 7397758418552025877, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: 'm_Materials.Array.data[0]'
+      value: 
+      objectReference: {fileID: 2100000, guid: c4ea84f7f304bb946a55175103634353, type: 2}
     - target: {fileID: 7475514846456798526, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: hands.Array.size
       value: 4
@@ -58996,7 +59069,9 @@ MonoBehaviour:
   hintRelay: {fileID: 2081887975}
   reachZone: {fileID: 2081887976}
   logName: KeyTask
-  reachFailGraceSeconds: 0.5
+  head: {fileID: 0}
+  visitEnterMargin: 0.1
+  visitExitMargin: 0.2
 --- !u!114 &6311198162863902260
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -59067,6 +59142,7 @@ GameObject:
   - component: {fileID: 7383544786289253047}
   - component: {fileID: 7383544786289253049}
   - component: {fileID: 7383544786289253048}
+  - component: {fileID: 7383544786289253050}
   m_Layer: 10
   m_Name: Screenphone
   m_TagString: Untagged
@@ -69504,6 +69580,23 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::CognitiveVR.Phone.WeatherAppScreen
   _phone: {fileID: 1873610982937579654}
   _firstOpenLogged: 0
+--- !u!114 &7383544786289253050
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6350557845068218291}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 834b590760c74b25ad8d6c94c8984a88, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  _head: {fileID: 0}
+  _screenPoint: {fileID: 0}
+  _maxAngleDegrees: 30
+  _maxDistance: 1
+  _readThresholdSeconds: 1
 --- !u!114 &7417660541899698995
 MonoBehaviour:
   m_ObjectHideFlags: 0

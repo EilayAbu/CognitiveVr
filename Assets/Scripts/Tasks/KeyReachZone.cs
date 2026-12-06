@@ -17,6 +17,12 @@ namespace CognitiveVR.Tasks
     /// Something going from outside to inside counts as one attempt; re-entering
     /// within Min Seconds Between Attempts does not.
     ///
+    /// The key sits about 1 m above the eyes, so a hand stretched toward it
+    /// usually stays below the box. A tracked hand therefore also counts as
+    /// inside when it is raised above the head (Raised Hand Above Head) anywhere
+    /// under the box, up to Raised Hand Side Margin past its sides. This needs a
+    /// BoxCollider; physics objects only use the box itself.
+    ///
     /// Objects already inside the zone when it starts (the key itself) and
     /// anything under the same root as a tracked point (the player rig's own
     /// hand colliders, which would double-count) are ignored.
@@ -31,11 +37,10 @@ namespace CognitiveVR.Tasks
         public event Action<string, int> ReachAttempt;
 
         /// <summary>
-        /// Every tracked hand point has left the zone (none is inside any more).
-        /// Physics objects (umbrella, mop, ...) are not part of this. Arg = seconds
-        /// a hand was inside. Not raised when the zone is disabled.
+        /// A tracked hand reached the zone while no hand was inside. Physics
+        /// objects (umbrella, mop, ...) are not part of this. Arg = hand name.
         /// </summary>
-        public event Action<float> HandsLeftZone;
+        public event Action<string> HandEnteredZone;
 
         // Field keeps its old name so the hand anchors already assigned in the scene are kept.
         [Tooltip("Points polled every frame (e.g. LeftHandAnchor / RightHandAnchor, or the palm transforms). Need no colliders.")]
@@ -53,6 +58,16 @@ namespace CognitiveVR.Tasks
         [Tooltip("Per object: re-entering within this many seconds of leaving doesn't count as a new attempt.")]
         [SerializeField] private float minSecondsBetweenAttempts = 1f;
 
+        [Header("Raised hand (under the box)")]
+        [Tooltip("A tracked hand under the box also counts when it is at least this far (m) above the head. Negative = only the box counts.")]
+        [SerializeField] private float raisedHandAboveHead = 0.15f;
+
+        [Tooltip("How far (m) past the box's sides a raised hand may be.")]
+        [SerializeField, Min(0f)] private float raisedHandSideMargin = 0.25f;
+
+        [Tooltip("Head for the raised-hand check. Empty = Camera.main.")]
+        [SerializeField] private Transform head;
+
         [SerializeField] private bool enableDebugLogs;
 
         private Collider _zone;
@@ -60,7 +75,6 @@ namespace CognitiveVR.Tasks
         private float[] _lastExitAt;
         private int _attemptCount;
         private float _enabledAt;
-        private float _handsEnteredAt;
 
         // Physics objects: overlapping collider count and last exit, keyed by root.
         private readonly Dictionary<Transform, int> _overlaps = new Dictionary<Transform, int>();
@@ -111,6 +125,7 @@ namespace CognitiveVR.Tasks
             if (_zone == null || !_zone.enabled) return;
 
             bool wasAnyHandInside = AnyHandInside();
+            string enteredHand = null;
 
             for (int i = 0; i < hands.Count; i++)
             {
@@ -121,10 +136,11 @@ namespace CognitiveVR.Tasks
                     continue;
                 }
 
-                if (IsInside(hand.position))
+                if (IsHandReaching(hand.position))
                 {
                     if (_inside[i]) continue;
                     _inside[i] = true;
+                    enteredHand ??= hand.name;
 
                     if (Time.time - _lastExitAt[i] < minSecondsBetweenAttempts) continue;
 
@@ -136,21 +152,14 @@ namespace CognitiveVR.Tasks
                 }
             }
 
-            bool isAnyHandInside = AnyHandInside();
-            if (!wasAnyHandInside && isAnyHandInside)
+            if (!wasAnyHandInside && enteredHand != null)
             {
-                _handsEnteredAt = Time.time;
-            }
-            else if (wasAnyHandInside && !isAnyHandInside)
-            {
-                float secondsInside = Time.time - _handsEnteredAt;
-
                 if (enableDebugLogs)
                 {
-                    Debug.Log($"[{nameof(KeyReachZone)}] All hands left the zone after {secondsInside:0.##}s.", this);
+                    Debug.Log($"[{nameof(KeyReachZone)}] Hand '{enteredHand}' reached the zone.", this);
                 }
 
-                HandsLeftZone?.Invoke(secondsInside);
+                HandEnteredZone?.Invoke(enteredHand);
             }
         }
 
@@ -260,6 +269,36 @@ namespace CognitiveVR.Tasks
         private bool IsInside(Vector3 point)
         {
             return (_zone.ClosestPoint(point) - point).sqrMagnitude < 1e-6f;
+        }
+
+        /// <summary>
+        /// Inside the box, or raised above the head under it (see the class
+        /// summary). Assumes the box is upright (rotated about Y only).
+        /// </summary>
+        private bool IsHandReaching(Vector3 point)
+        {
+            if (IsInside(point)) return true;
+            if (raisedHandAboveHead < 0f || !(_zone is BoxCollider box)) return false;
+
+            Transform h = ResolveHead();
+            if (h == null || point.y < h.position.y + raisedHandAboveHead) return false;
+
+            Transform t = box.transform;
+            Vector3 local = t.InverseTransformPoint(point) - box.center;
+            Vector3 half = box.size * 0.5f;
+            Vector3 scale = t.lossyScale;
+            float marginX = raisedHandSideMargin / Mathf.Max(Mathf.Abs(scale.x), 1e-4f);
+            float marginZ = raisedHandSideMargin / Mathf.Max(Mathf.Abs(scale.z), 1e-4f);
+
+            return Mathf.Abs(local.x) <= half.x + marginX &&
+                   Mathf.Abs(local.z) <= half.z + marginZ &&
+                   local.y <= half.y;
+        }
+
+        private Transform ResolveHead()
+        {
+            if (head == null && Camera.main != null) head = Camera.main.transform;
+            return head;
         }
     }
 }

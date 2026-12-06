@@ -15,12 +15,14 @@
 ## טלפון – קריאת הודעה (`PhoneSessionEventBridge`)
 | event | object | value | details |
 |---|---|---|---|
-| `phone_msg_read` | BossSmsMessage / WeatherAlertMessage | שניות גייז על הטלפון בזמן שההודעה פתוחה | `threshold_s` · `since_open_s` · `since_arrival_s` · `t_session_s` |
-| `phone_msg_closed` (עודכן) | | | נוסף `gaze_while_open_s` (בפתיחה הזו) · `read=0/1` |
-| `phone_msg_never_read` | | סה"כ שניות גייז בזמן פתיחה | `opened=0/1` · `gaze_while_open_s` · `threshold_s` (נכתבת בסוף הסשן) |
+| `phone_msg_read` | BossSmsMessage / WeatherAlertMessage | שניות צפייה בטלפון בזמן שההודעה פתוחה | `threshold_s` · `method` · `head_pitch_deg` הטיית הראש ברגע הקריאה · `watch_pitch_avg_deg` ממוצע ההטיה בזמן הצפייה · `angle_deg` · `dist_m` · `since_open_s` · `since_arrival_s` · `t_session_s` |
+| `phone_msg_closed` (עודכן) | | | נוסף `gaze_while_open_s` (בפתיחה הזו) · `watch_pitch_avg_deg` (רק אם הייתה צפייה) · `read=0/1` |
+| `phone_msg_never_read` | | סה"כ שניות צפייה בזמן פתיחה | `opened=0/1` · `gaze_while_open_s` · `threshold_s` · `method` (נכתבת בסוף הסשן) |
 
-- **מתי נחשב "נקרא":** כשה-gaze tracker מסתכל על `Phone` / `Phone Gaze` (שדה `Phone Gaze Names`) בזמן שההודעה פתוחה, במשך `Read Threshold Seconds` (1.5 שנ') מצטבר.
-- **ב-JSON:** בכל הודעה נוספו `gazeWhileOpenSeconds`, `read`, `readAt`, `readAtSession`.
+- **מתי נחשב "נקרא" (חדש, `PhoneGazeOverride` על `Phone/Screenphone`):** הטלפון נמצא עד 30° מכיוון הראש ועד 1 מ' ממנו, בזמן שההודעה פתוחה, במשך 1 שנ' מצטברת. לא צריך שקרן המבט יפגע בטלפון. `method=head_angle`.
+- **הטיית ראש:** `head_pitch_deg` / `watch_pitch_avg_deg` במעלות, חיובי = מסתכל למטה. כך אפשר להחיל את הספים של הצוות (למשל 50–56° + 3.5 שנ' = קריאה, 26–30° + 1 שנ' = הצצה).
+- **הגדרות:** ב-`PhoneGazeOverride`: `Max Angle Degrees` (30), `Max Distance` (1), `Read Threshold Seconds` (1). כיבוי הקומפוננטה מחזיר לשיטה הישנה (`method=gaze_ray`: ה-gaze tracker על `Phone` / `Phone Gaze`, סף 1.5 שנ').
+- **ב-JSON:** בכל הודעה: `gazeWhileOpenSeconds`, `read`, `readAt`, `readAtSession`, ונוספו `readMethod`, `headPitchAtReadDegrees`, `watchPitchAvgDegrees`.
 
 ## מטריה מול התראת הגשם (`PhoneSessionEventBridge`)
 | event | object | value | details |
@@ -56,11 +58,13 @@
 ## משימת המפתח (`KeyTaskBridge`)
 | event | value | details |
 |---|---|---|
-| `key_first_seen` (עודכן) | t_logger | `distance_m` · `hint_delay_s` – **ספירת הרמזים מתחילה כאן** |
+| `key_first_seen` (עודכן) | t_logger | `distance_m` · `hint_delay_s` – **ספירת הרמזים מתחילה כאן** (אם הושטת יד לא התחילה אותה קודם) |
+| `key_hint_countdown_started` (עודכן) | t_logger | הושטת יד התחילה את ספירת הרמזים לפני מבט: יד נכנסה ל-`KeyReachZone`, או הורמה מעל הראש מתחת לאזור. נרשם מיד בכניסה (לא ביציאה) · `source=reach` · `hand=` · `hint_delay_s` |
 | `key_hint_started` (היה `key_hint_glow_on`) | t_logger | `hint=glow` · `since_first_seen_s` |
-| `key_hint_chair_nudge` (עודכן) | מספר נדנוד | `nudge` · `since_hint_start_s` |
+| `key_hint_chair_nudge` (עודכן) | מספר נדנוד | `nudge` · `dist_to_snap_m` מרחק הסולם מנקודת ההצמדה · `planned_inch_m` כמה הוא אמור לזוז · `since_hint_start_s` |
+| `key_hint_chair_inched` (חדש) | מטרים שזז | אחרי הנדנוד הסולם זוחל לאט לכיוון אזור ההצמדה (`ChairSnapZone`), חצי מהמרחק, ב-8 צעדים קטנים · `moved_m` · `left_m` כמה נשאר · `stopped=done/held/blocked/cancelled` (נתפס / נתקע במכשול / הרמזים נעצרו) · `nudge` · `since_hint_start_s` |
 | `key_hint_chair_nudge_skipped` | נדנודים עד כה | נדנוד מתוזמן שלא קרה (הכיסא מוחזק או זז) · `skipped` · `since_hint_start_s` |
-| `key_reach_attempt` (עודכן) | מספר ניסיון | `obj=` מה נכנס לאזור (יד או כל אובייקט פיזיקלי: מטריה, מגב, כיסא…; היה `hand=`) · `attempt` · `in_stool_zone` |
+| `key_reach_attempt` (עודכן) | מספר ניסיון | `obj=` מה נכנס לאזור (יד או כל אובייקט פיזיקלי: מטריה, מגב, כיסא…; היה `hand=`). יד שמורמת מעל הראש מתחת לאזור (עד 25 ס"מ מהצדדים) נספרת גם · `attempt` · `in_stool_zone`. **עמודת `initiative_measurment` = `true`** בשורה הזו (רק בה, לא בשאר שורות המפתח). ניסיונות לפני לחיצת Start לא נרשמים בכלל |
 | `key_task_solved` (נוקה) | t_logger | ראו למטה |
 
 שדות `key_task_solved`:
@@ -89,6 +93,10 @@
 
 אזור המבט במפתח הורחב ל-20° כניסה / 26° יציאה (`chair&keymission.prefab`, `DelayedGazeGlow`).
 
+- **זהירות רמז:** הסולם והמגב מקבלים עכשיו אותה זהירות כמו המטריה (GazeGlow + Outline על האובייקט עצמו). הזהירות נראית רק כשמסתכלים לכיוון האובייקט (עד 20°).
+- **זחילת הסולם:** הגדרות ב-`ChairNudge` (על Ladder): `Inch Fraction` (0.5), `Inch Steps` (8), `Inch Step Seconds` (0.4), `Inch Pause Seconds` (0.3). כל צעד נבדק מול מכשולים, והרצפה וטריגרים לא נחשבים. כל נדנוד נוסף מזיז חצי מהמרחק שנשאר.
+- **ב-JSON** (`keyTask`): `chairInchedMeters`, `chairDistanceToSnapAfterInch`.
+
 ## יציאה (`SessionEndTrigger`)
 אפשר לצאת בכל זמן, עם תיק או בלי. ההחלטה לפי מיקום **הראש** ביחס לקופסת הדלת (EndSessionTrigger), והגובה לא נבדק.
 
@@ -104,3 +112,12 @@
 - **ב-JSON:** בלוק `exit` חדש, עם `how`, `backpackTaken`, `backpackDistanceMeters`, `itemsInBackpack`, `preZoneVisits`, `preZoneReturns`, `atSessionSeconds`.
 - **`endReason`:** `exit_player` (היה `exit_with_backpack`) / `simulation_timeout` / `manual`.
 - **משך הלוג:** `SessionDuration` ב-MainScene שונה מ-420 ל-545. הלוג נשאר פתוח עד הסיום ב-540, ו-545 הוא רק גיבוי.
+
+## נגיעה – hover (`ItemUsageTracker`)
+| event | object | value | details |
+|---|---|---|---|
+| `hover_enter` (קטגוריה `interaction`, חזר) | שם החפץ | | היד מתקרבת/נוגעת בחפץ. שורה אחת לחפץ גם אם יש לו כמה נקודות אחיזה |
+| `hover_exit` (חזר) | שם החפץ | | היד התרחקה |
+
+- הוחזר אחרי שהוסר ב-"No Hover in data". נכתב רק לחפצים עם `Track Hover` דלוק ב-`ItemUsageTracker` (כרגע כולם חוץ מהחלון).
+- כשיש hover לפני תפיסה, שורת `select` מקבלת שוב `hover_to_select_s` (כמה זמן היד היססה לפני התפיסה).
