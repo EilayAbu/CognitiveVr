@@ -42,6 +42,12 @@ namespace CognitiveVR.Tasks
         /// </summary>
         public event Action<string> HandEnteredZone;
 
+        /// <summary>
+        /// A striking tool (anything with an <see cref="UmbrellaStriker"/>) was
+        /// brought into the zone. Arg = tool name ("umbrella", "mop", ...).
+        /// </summary>
+        public event Action<string> ToolEnteredZone;
+
         // Field keeps its old name so the hand anchors already assigned in the scene are kept.
         [Tooltip("Points polled every frame (e.g. LeftHandAnchor / RightHandAnchor, or the palm transforms). Need no colliders.")]
         [SerializeField] private List<Transform> hands = new List<Transform>();
@@ -192,6 +198,9 @@ namespace CognitiveVR.Tasks
             _overlaps.TryGetValue(root, out int count);
             _overlaps[root] = count + 1;
             if (count > 0) return; // another collider of the same object - already inside
+
+            var striker = root.GetComponentInChildren<UmbrellaStriker>();
+            if (striker != null) ToolEnteredZone?.Invoke(striker.ToolName);
 
             if (_objLastExitAt.TryGetValue(root, out float lastExit) &&
                 Time.time - lastExit < minSecondsBetweenAttempts)

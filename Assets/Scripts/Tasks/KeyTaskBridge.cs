@@ -26,8 +26,8 @@ namespace CognitiveVR.Tasks
     ///                           count. value = hit speed (m/s). details carry
     ///                           tool=.
     ///   (stool visits are NOT logged per visit - they are only counted:
-    ///    stool_visits in key_task_solved, stoolZoneEnterCount /
-    ///    totalStoolZoneSeconds / stoolStandableCount in the JSON.
+    ///    ladder_visits in key_task_solved, ladderZoneEnterCount /
+    ///    totalLadderZoneSeconds / ladderStandableCount in the JSON.
     ///    A visit needs BOTH the head and the stool at the stool spot (see
     ///    IsVisitingStool); nothing counts before Start or after the solve.
     ///    The StoolStandZone trigger events are not used for counting: the
@@ -38,27 +38,32 @@ namespace CognitiveVR.Tasks
     ///   key_first_seen        - the player looked at the key for the first
     ///                           time (after Start). This starts the hint
     ///                           countdown unless a reach already did.
-    ///                           value = logger time. details carry distance_m=
-    ///                           and hint_delay_s= (seconds until the first hint).
-    ///   key_hint_countdown_started - a reach started the hint countdown before
-    ///                           any gaze did: a tracked hand reached the
-    ///                           KeyReachZone (or was raised above the head under
-    ///                           it) while the key was still on the shelf.
-    ///                           Logged once at most; not logged when gaze started it.
-    ///                           value = logger time. details: source=reach|
-    ///                           hand=|hint_delay_s=.
+    ///                           value = logger time. details carry distance_m=.
+    ///   key_hint_countdown_started - the hint countdown began. It runs ONCE per
+    ///                           session, from whichever came first: the key was
+    ///                           seen (source=gaze), or a tracked hand reached the
+    ///                           KeyReachZone / was raised above the head under it
+    ///                           while the key was still on the shelf (source=reach).
+    ///                           value = logger time. details: source=|
+    ///                           hand= (reach only)|hint_delay_s=.
     ///   key_hint_started      - the hint delay elapsed; chair (and umbrella)
     ///                           started glowing (first hint).
-    ///                           details: hint=glow|since_first_seen_s=.
-    ///   key_hint_chair_nudge  - the chair wiggled as a stronger hint.
+    ///                           details: hint=glow|source=|since_countdown_s=|since_first_seen_s=.
+    ///   key_hint_glow_shown   - a hinted object's outline became visible for the
+    ///                           first time. value = t_logger. details:
+    ///                           obj=|lit_by=gaze/slide|angle_deg=|dist_m=|since_hint_start_s=.
+    ///   key_hint_ladder_nudge  - the chair wiggled as a stronger hint.
     ///                           value = wiggle count. details: nudge=|since_hint_start_s=.
-    ///   key_hint_chair_nudge_skipped - a scheduled wiggle did not happen
+    ///   key_hint_ladder_nudge_skipped - a scheduled wiggle did not happen
     ///                           (chair held / moving), so every hint attempt is logged.
     ///   key_hints_stopped     - hints ended. details carry reason=
-    ///                           (grabbed:&lt;object&gt; or solved).
+    ///                           tool_at_key:&lt;tool&gt; = umbrella or mop brought
+    ///                           to the key (KeyReachZone), ladder_in_place = ladder
+    ///                           snapped under the key, or solved. Just picking one
+    ///                           of them up does not stop the hints.
     ///   key_reach_attempt     - something (hand, umbrella, ...) entered the reach
     ///                           zone around the key. value = attempt count.
-    ///                           details: obj=|attempt=|in_stool_zone=0|1
+    ///                           details: obj=|attempt=|in_ladder_zone=0|1
     ///                           (1 = during a stool visit).
     ///
     /// The same data is accumulated into a <see cref="KeyTaskSummary"/> which
@@ -93,9 +98,13 @@ namespace CognitiveVR.Tasks
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+        // UmbrellaStriker.ToolName of the umbrella.
+        private const string UmbrellaTool = "umbrella";
+
         private readonly KeyTaskSummary _summary = new KeyTaskSummary();
 
         private ChairNudge _nudger;
+        private ChairSnapZone _ladderSnapZone;
 
         private float _currentZoneEnterAt = -1f;
         private bool _wasStandable;
@@ -124,6 +133,7 @@ namespace CognitiveVR.Tasks
             {
                 hintRelay.TriggerGazeRegistered += HandleKeyFirstSeen;
                 hintRelay.HintGlowsEnabled += HandleHintGlowsEnabled;
+                hintRelay.GlowFirstShown += HandleGlowFirstShown;
                 hintRelay.ChairNudged += HandleChairNudged;
                 hintRelay.HintsStopped += HandleHintsStopped;
                 hintRelay.ChairNudgeSkipped += HandleChairNudgeSkipped;
@@ -140,6 +150,7 @@ namespace CognitiveVR.Tasks
             {
                 reachZone.ReachAttempt += HandleReachAttempt;
                 reachZone.HandEnteredZone += HandleHandEnteredReachZone;
+                reachZone.ToolEnteredZone += HandleToolAtKey;
             }
         }
 
@@ -157,6 +168,7 @@ namespace CognitiveVR.Tasks
             {
                 hintRelay.TriggerGazeRegistered -= HandleKeyFirstSeen;
                 hintRelay.HintGlowsEnabled -= HandleHintGlowsEnabled;
+                hintRelay.GlowFirstShown -= HandleGlowFirstShown;
                 hintRelay.ChairNudged -= HandleChairNudged;
                 hintRelay.HintsStopped -= HandleHintsStopped;
                 hintRelay.ChairNudgeSkipped -= HandleChairNudgeSkipped;
@@ -173,6 +185,7 @@ namespace CognitiveVR.Tasks
             {
                 reachZone.ReachAttempt -= HandleReachAttempt;
                 reachZone.HandEnteredZone -= HandleHandEnteredReachZone;
+                reachZone.ToolEnteredZone -= HandleToolAtKey;
             }
         }
 
@@ -182,10 +195,17 @@ namespace CognitiveVR.Tasks
 
         private void HandleUmbrellaKnock(float speed, string tool)
         {
-            _summary.usedUmbrella = true;
-            _summary.triedUmbrella = true;
-            _summary.umbrellaKnockSpeed = speed;
             _summary.knockTool = tool;
+            _summary.knockSpeed = speed;
+
+            // Any tool (e.g. the mop) lands here, so the umbrella fields are only for the umbrella.
+            if (tool == UmbrellaTool)
+            {
+                _summary.usedUmbrella = true;
+                _summary.triedUmbrella = true;
+                _summary.umbrellaKnockSpeed = speed;
+            }
+
             RegisterTool(tool);
 
             RegisterFirstAttempt(tool); // Logs first=mop instead of first=umbrella|tool=mop
@@ -198,15 +218,22 @@ namespace CognitiveVR.Tasks
 
         private void HandleUmbrellaTooSlow(float speed, string tool)
         {
-            _summary.umbrellaSlowHitCount++;
-            _summary.triedUmbrella = true;
+            _summary.slowHitCount++;
+            if (tool == UmbrellaTool)
+            {
+                _summary.umbrellaSlowHitCount++;
+                _summary.triedUmbrella = true;
+            }
+
             RegisterTool(tool);
 
             RegisterFirstAttempt(tool);
 
             Manager?.Log("task", $"key_{tool}_too_slow", logName, speed,
                 $"hit_speed_mps={speed.ToString("F2", Inv)}" +
-                $"|slow_hits={_summary.umbrellaSlowHitCount}");
+                $"|slow_hits={_summary.slowHitCount}");
+
+            HandleToolAtKey(tool);
         }
 
         // ------------------------------------------------------------------ //
@@ -219,6 +246,9 @@ namespace CognitiveVR.Tasks
 
         private void Start()
         {
+            // The snap zone sits on the same object as the stand zone.
+            if (stoolZone != null) _ladderSnapZone = stoolZone.GetComponent<ChairSnapZone>();
+
             if (head != null) return;
 
             var gaze = FindFirstObjectByType<CognitiveVR.Core.GazeObjectTracker>();
@@ -234,8 +264,10 @@ namespace CognitiveVR.Tasks
             else if (!visiting && _currentZoneEnterAt >= 0f) EndStoolVisit();
 
             bool standable = visiting && stoolZone.IsStandable;
-            if (standable && !_wasStandable) _summary.stoolStandableCount++;
+            if (standable && !_wasStandable) _summary.ladderStandableCount++;
             _wasStandable = standable;
+
+            if (_ladderSnapZone != null && _ladderSnapZone.IsChairInPlace) StopHintsOnUse("ladder_in_place");
         }
 
         /// <summary>
@@ -266,14 +298,14 @@ namespace CognitiveVR.Tasks
 
         private void BeginStoolVisit()
         {
-            _summary.triedStool = true;
-            _summary.stoolZoneEnterCount++;
+            _summary.triedLadder = true;
+            _summary.ladderZoneEnterCount++;
             _currentZoneEnterAt = LoggerNow();
 
-            if (_summary.firstStoolZoneEnterAt < 0f)
-                _summary.firstStoolZoneEnterAt = _currentZoneEnterAt;
+            if (_summary.firstLadderZoneEnterAt < 0f)
+                _summary.firstLadderZoneEnterAt = _currentZoneEnterAt;
 
-            RegisterFirstAttempt("stool");
+            RegisterFirstAttempt("ladder");
         }
 
         private void EndStoolVisit()
@@ -288,39 +320,59 @@ namespace CognitiveVR.Tasks
             if (_currentZoneEnterAt < 0f) return;
 
             float now = LoggerNow();
-            if (now > _currentZoneEnterAt) _summary.totalStoolZoneSeconds += now - _currentZoneEnterAt;
+            if (now > _currentZoneEnterAt) _summary.totalLadderZoneSeconds += now - _currentZoneEnterAt;
             _currentZoneEnterAt = now;
         }
 
         private void HandleTakenByHand()
         {
             Manager?.Log("task", "key_taken_by_hand", logName, null,
-                _summary.triedStool ? "after_stool_zone=1" : "after_stool_zone=0");
+                _summary.triedLadder ? "after_ladder_zone=1" : "after_ladder_zone=0");
 
-            RegisterSolved("hand");
+            RegisterSolved("ladder"); // taken directly, which needs the ladder
         }
 
         // ------------------------------------------------------------------ //
         // Hints and reach attempts
         // ------------------------------------------------------------------ //
 
+        private void HandleToolAtKey(string tool) => StopHintsOnUse($"tool_at_key:{tool}");
+
+        /// <summary>
+        /// The player is really using the ladder or a tool to get the key, so the
+        /// hints are no longer needed. Nothing counts before Start.
+        /// </summary>
+        private void StopHintsOnUse(string reason)
+        {
+            if (hintRelay == null || hintRelay.IsStopped) return;
+            if (!SessionStarted || _summary.solved) return;
+            hintRelay.StopHints(reason);
+        }
+
         private void HandleKeyFirstSeen(float distance)
         {
-            if (_summary.firstKeySeenAt >= 0f) return;
+            if (_summary.solved || _summary.firstKeySeenAt >= 0f) return;
 
             _summary.firstKeySeenAt = LoggerNow();
 
+            Manager?.Log("task", "key_first_seen", logName, _summary.firstKeySeenAt,
+                $"distance_m={distance.ToString("F2", Inv)}");
+
             // The relay starts the countdown right after this event unless a
             // reach already did.
-            if (hintRelay != null && !hintRelay.IsCountdownStarted)
-            {
-                _summary.hintCountdownStartedAt = _summary.firstKeySeenAt;
-                _summary.hintCountdownSource = "gaze";
-            }
+            if (hintRelay != null && !hintRelay.IsCountdownStarted && !hintRelay.IsStopped)
+                LogCountdownStarted("gaze", "");
+        }
 
-            Manager?.Log("task", "key_first_seen", logName, _summary.firstKeySeenAt,
-                $"distance_m={distance.ToString("F2", Inv)}" +
-                (hintRelay != null ? $"|hint_delay_s={hintRelay.HintDelaySeconds.ToString("F1", Inv)}" : ""));
+        /// <summary>The one countdown of the session began, by "gaze" or "reach".</summary>
+        private void LogCountdownStarted(string source, string extra)
+        {
+            _summary.hintCountdownStartedAt = LoggerNow();
+            _summary.hintCountdownSource = source;
+
+            Manager?.Log("task", "key_hint_countdown_started", logName, _summary.hintCountdownStartedAt,
+                $"source={source}{extra}" +
+                $"|hint_delay_s={hintRelay.HintDelaySeconds.ToString("F1", Inv)}");
         }
 
         private void HandleHintGlowsEnabled()
@@ -328,14 +380,24 @@ namespace CognitiveVR.Tasks
             _summary.hintGlowAt = LoggerNow();
 
             Manager?.Log("task", "key_hint_started", logName, _summary.hintGlowAt,
-                "hint=glow" + SinceSuffix("since_first_seen_s", _summary.firstKeySeenAt));
+                $"hint=glow|source={_summary.hintCountdownSource}" +
+                SinceSuffix("since_countdown_s", _summary.hintCountdownStartedAt) +
+                SinceSuffix("since_first_seen_s", _summary.firstKeySeenAt));
+        }
+
+        private void HandleGlowFirstShown(string objectName, float angle, float distance, bool bySlide)
+        {
+            Manager?.Log("task", "key_hint_glow_shown", logName, LoggerNow(),
+                $"obj={objectName}|lit_by={(bySlide ? "slide" : "gaze")}" +
+                $"|angle_deg={angle.ToString("F1", Inv)}|dist_m={distance.ToString("F2", Inv)}" +
+                SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
         }
 
         private void HandleChairNudged(int count)
         {
-            _summary.chairNudgeCount = count;
+            _summary.ladderNudgeCount = count;
 
-            Manager?.Log("task", "key_hint_chair_nudge", logName, count,
+            Manager?.Log("task", "key_hint_ladder_nudge", logName, count,
                 $"nudge={count}" +
                 (_nudger != null
                     ? $"|dist_to_snap_m={_nudger.DistanceToTarget.ToString("F2", Inv)}" +
@@ -346,23 +408,23 @@ namespace CognitiveVR.Tasks
 
         private void HandleChairInched(float movedMeters, float leftMeters, string stopReason)
         {
-            _summary.chairInchedMeters += movedMeters;
-            _summary.chairDistanceToSnapAfterInch = leftMeters;
+            _summary.ladderInchedMeters += movedMeters;
+            _summary.ladderDistanceToSnapAfterInch = leftMeters;
 
-            Manager?.Log("task", "key_hint_chair_inched", logName, movedMeters,
+            Manager?.Log("task", "key_hint_ladder_inched", logName, movedMeters,
                 $"moved_m={movedMeters.ToString("F2", Inv)}" +
                 $"|left_m={leftMeters.ToString("F2", Inv)}" +
                 $"|stopped={(string.IsNullOrEmpty(stopReason) ? "done" : stopReason)}" +
-                $"|nudge={_summary.chairNudgeCount}" +
+                $"|nudge={_summary.ladderNudgeCount}" +
                 SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
         }
 
         private void HandleChairNudgeSkipped(int countSoFar)
         {
-            _summary.chairNudgeSkippedCount++;
+            _summary.ladderNudgeSkippedCount++;
 
-            Manager?.Log("task", "key_hint_chair_nudge_skipped", logName, countSoFar,
-                $"nudges_so_far={countSoFar}|skipped={_summary.chairNudgeSkippedCount}" +
+            Manager?.Log("task", "key_hint_ladder_nudge_skipped", logName, countSoFar,
+                $"nudges_so_far={countSoFar}|skipped={_summary.ladderNudgeSkippedCount}" +
                 SinceSuffix("since_hint_start_s", _summary.hintGlowAt));
         }
 
@@ -377,8 +439,8 @@ namespace CognitiveVR.Tasks
         {
             Manager?.Log("task", "key_hints_stopped", logName, null,
                 $"reason={reason}" +
-                $"|glows_shown={(_summary.hintGlowAt >= 0f ? 1 : 0)}" +
-                $"|nudges={_summary.chairNudgeCount}");
+                $"|glows_shown={(_summary.hintGlowAt >= 0f ? "yes" : "no")}" +
+                $"|nudges={_summary.ladderNudgeCount}");
         }
 
         // A tracked hand reached toward the key (into the reach zone, or raised
@@ -389,13 +451,7 @@ namespace CognitiveVR.Tasks
             if (!CanStartHintsFromReach()) return;
             if (!hintRelay.StartCountdown("reach")) return;
 
-            _summary.hintCountdownStartedAt = LoggerNow();
-            _summary.hintCountdownSource = "reach";
-
-            Manager?.Log("task", "key_hint_countdown_started", logName, _summary.hintCountdownStartedAt,
-                $"source=reach" +
-                $"|hand={handName}" +
-                $"|hint_delay_s={hintRelay.HintDelaySeconds.ToString("F1", Inv)}");
+            LogCountdownStarted("reach", $"|hand={handName}");
         }
 
         /// <summary>
@@ -427,7 +483,7 @@ namespace CognitiveVR.Tasks
             Manager?.Log("task", "key_reach_attempt", logName, count,
                 $"obj={objectName}" +
                 $"|attempt={count}" +
-                $"|in_stool_zone={(_currentZoneEnterAt >= 0f ? 1 : 0)}",
+                $"|in_ladder_zone={(_currentZoneEnterAt >= 0f ? 1 : 0)}",
                 reachCountsAsInitiative ? true : (bool?)null);
         }
 
@@ -469,12 +525,12 @@ namespace CognitiveVR.Tasks
             EndStoolVisit();
 
             // key_task_solved - one row, value = t_logger_s of the solve.
-            //   method             how it was solved: hand (stool route) | umbrella | mop | ...
+            //   method             how it was solved: ladder (key taken directly) | umbrella | mop | ...
             //   solve_s            t_session_s of the solve (seconds since the session started)
             //   since_first_seen_s seconds from the first look at the key to the solve
-            //   first_attempt      first thing tried: stool | reach | umbrella | mop | ...
+            //   first_attempt      first thing tried: ladder | reach | umbrella | mop | ...
             //   reach_attempts     times something entered the reach zone around the key
-            //   stool_visits       times the player was at the stool spot with the stool there
+            //   ladder_visits       times the player was at the stool spot with the stool there
             //   slow_hits          tool hits too slow to knock the key down
             float sessionNow = Manager != null ? Manager.SessionElapsed : -1f;
             Manager?.Log("task", "key_task_solved", logName, _summary.solvedAt,
@@ -483,8 +539,8 @@ namespace CognitiveVR.Tasks
                 SinceSuffix("since_first_seen_s", _summary.firstKeySeenAt) +
                 $"|first_attempt={_summary.firstAttempt}" +
                 $"|reach_attempts={_summary.reachAttemptCount}" +
-                $"|stool_visits={_summary.stoolZoneEnterCount}" +
-                $"|slow_hits={_summary.umbrellaSlowHitCount}");
+                $"|ladder_visits={_summary.ladderZoneEnterCount}" +
+                $"|slow_hits={_summary.slowHitCount}");
 
             if (hintRelay != null) hintRelay.StopHints("solved");
             if (reachZone != null) reachZone.enabled = false;
@@ -517,38 +573,42 @@ namespace CognitiveVR.Tasks
         {
             // Outcome.
             public bool solved;
-            public string solvedMethod = "none"; // "umbrella", "hand" or "none"
+            public string solvedMethod = "none"; // tool name ("umbrella", "mop"), "ladder" (taken directly) or "none"
             public float solvedAt = -1f;
 
-            // Which route was tried first: tool name, "stool", "reach" or "".
+            // Which route was tried first: tool name, "ladder", "reach" or "".
             public string firstAttempt = "";
             public float firstAttemptAt = -1f;
 
-            // Umbrella route (any striking tool: umbrella, mop, ...).
+            // Umbrella only.
             public bool usedUmbrella;            // knocked the key down with it
             public bool triedUmbrella;           // at least touched the zone with it
             public float umbrellaKnockSpeed = -1f;
             public int umbrellaSlowHitCount;     // hits too slow to count
+
+            // Any striking tool (umbrella, mop, ...).
             public string knockTool = "";        // tool that knocked the key down
+            public float knockSpeed = -1f;       // its speed (m/s)
+            public int slowHitCount;             // hits too slow to count, all tools
             public string firstTool = "";        // first tool that touched the zone
             public List<string> toolsTried = new List<string>(); // distinct tools, in order
 
             // Stool route.
-            public bool triedStool;              // at least one visit: head and stool at the stool spot
-            public int stoolZoneEnterCount;
-            public float firstStoolZoneEnterAt = -1f;
-            public float totalStoolZoneSeconds;
-            public int stoolStandableCount;      // times the stool became climbable
+            public bool triedLadder;              // at least one visit: head and stool at the stool spot
+            public int ladderZoneEnterCount;
+            public float firstLadderZoneEnterAt = -1f;
+            public float totalLadderZoneSeconds;
+            public int ladderStandableCount;      // times the stool became climbable
 
             // Hints.
             public float firstKeySeenAt = -1f;   // first registered gaze on the key
             public float hintCountdownStartedAt = -1f; // hint countdown began
             public string hintCountdownSource = "";    // what started it: "gaze", "reach" or ""
             public float hintGlowAt = -1f;       // chair/umbrella glow turned on
-            public int chairNudgeCount;          // times the chair wiggled
-            public int chairNudgeSkippedCount;   // scheduled wiggles that did not happen
-            public float chairInchedMeters;      // total distance the nudges slid the chair toward its snap zone
-            public float chairDistanceToSnapAfterInch = -1f; // horizontal distance to the snap anchor after the last inch
+            public int ladderNudgeCount;          // times the chair wiggled
+            public int ladderNudgeSkippedCount;   // scheduled wiggles that did not happen
+            public float ladderInchedMeters;      // total distance the nudges slid the chair toward its snap zone
+            public float ladderDistanceToSnapAfterInch = -1f; // horizontal distance to the snap anchor after the last inch
 
             // Hand reach attempts at the key.
             public int reachAttemptCount;

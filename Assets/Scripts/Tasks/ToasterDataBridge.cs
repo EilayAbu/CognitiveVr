@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Oculus.Interaction;
 using UnityEngine;
 using CognitiveVR.Data;
 
@@ -15,6 +16,9 @@ namespace CognitiveVR.Tasks
     ///   toaster_state  - every state transition, value = cooking elapsed.
     ///                    The Done row carries the final burn severity.
     ///   toaster_power  - power on/off
+    ///   toaster_tried_to_activate - the button was pushed part of the way and
+    ///                    let go without registering, so the power did not
+    ///                    change. value = attempt number. Only after Start.
     ///   toaster_lid    - lid opened / closed
     ///   toast_inserted - toast placed inside the toaster
     ///   toast_removed  - toast taken out (temporary removal, not finalization)
@@ -38,6 +42,22 @@ namespace CognitiveVR.Tasks
         [Tooltip("Log toast inserted/removed transitions.")]
         [SerializeField] private bool trackToastPresence = true;
 
+        [Header("Failed button presses")]
+        [Tooltip("Log toaster_tried_to_activate when the button is pushed partway but doesn't register.")]
+        [SerializeField] private bool trackFailedPresses = true;
+
+        [Tooltip("How far down the button must be pushed to count as a try. 0.33 = a third of the way, 1 = all the way.")]
+        [SerializeField, Range(0.05f, 1f)] private float failedPressMinDepth = 0.33f;
+
+        [Tooltip("The toaster's power button. Empty = found under this object.")]
+        [SerializeField] private PokeInteractable button;
+
+        [Tooltip("The moving part of that button. Empty = found under this object.")]
+        [SerializeField] private PokeInteractableVisual buttonVisual;
+
+        // Below this depth the button counts as let go, which ends the press.
+        private const float ReleasedDepth = 0.1f;
+
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
         private ToasterController _toaster;
@@ -51,6 +71,13 @@ namespace CognitiveVR.Tasks
         private float _lastToastInAt = -1f;
         private float _cookingStartedAt = -1f;
 
+        // Current press of the power button (from first contact until let go).
+        private float _buttonTravel;       // metres from resting to fully pressed, 0 = not measured
+        private bool _pressing;
+        private bool _pressRegistered;
+        private float _pressMaxDepth;
+        private float _pressStartedAt;
+
         private readonly ToasterTaskSummary _summary = new ToasterTaskSummary();
 
         private static ExperimentDataManager Manager => ExperimentDataManager.Instance;
@@ -58,6 +85,24 @@ namespace CognitiveVR.Tasks
         private void Awake()
         {
             _toaster = GetComponent<ToasterController>();
+
+            if (button == null) button = GetComponentInChildren<PokeInteractable>(true);
+            if (buttonVisual == null) buttonVisual = GetComponentInChildren<PokeInteractableVisual>(true);
+        }
+
+        private void Start()
+        {
+            if (!trackFailedPresses) return;
+
+            // The button is at rest now, so its distance to the press surface is the full travel.
+            if (button != null && buttonVisual != null && button.SurfacePatch != null)
+                _buttonTravel = DistanceToPressSurface();
+
+            if (_buttonTravel < 1e-4f)
+            {
+                _buttonTravel = 0f;
+                Debug.LogWarning($"[{nameof(ToasterDataBridge)}] No usable power button found under '{name}'. Failed presses won't be logged.", this);
+            }
         }
 
         private void OnEnable()
@@ -70,10 +115,13 @@ namespace CognitiveVR.Tasks
         {
             _toaster.OnStateChanged -= HandleStateChanged;
             _toaster.OnPowerChanged -= HandlePowerChanged;
+            _pressing = false;
         }
 
         private void Update()
         {
+            TrackButtonPress();
+
             bool lidOpen = _toaster.IsLidOpen();
             bool toastInside = _toaster.ToastInside;
 
@@ -139,7 +187,9 @@ namespace CognitiveVR.Tasks
                 // finalize pattern - so nothing the toaster does afterwards can
                 // rewrite the result.
                 if (!toastInside && _summary.doneAt < 0f &&
-                    (_toaster.State == ToasterState.Ready || _toaster.State == ToasterState.Burnt))
+                    (_toaster.State == ToasterState.Ready ||
+                     _toaster.State == ToasterState.Overcooked ||
+                     _toaster.State == ToasterState.Burnt))
                 {
                     _summary.doneAt = LoggerNow();
                     _summary.completedBy = "toast_removed_" + _toaster.State.ToString().ToLowerInvariant();
@@ -247,6 +297,69 @@ namespace CognitiveVR.Tasks
         }
 
         // ------------------------------------------------------------------ //
+        // Failed button presses
+        // ------------------------------------------------------------------ //
+
+        private float DistanceToPressSurface()
+        {
+            Transform surface = button.SurfacePatch.Transform;
+            return Mathf.Abs(Vector3.Dot(buttonVisual.transform.position - surface.position, surface.forward));
+        }
+
+        /// <summary>
+        /// Follows the button's visible movement. One press runs from the moment it
+        /// moves until it is let go; a press that went deep enough but never
+        /// registered is logged as a failed try. A hand that only comes near the
+        /// button doesn't move it, so it doesn't count.
+        /// </summary>
+        private void TrackButtonPress()
+        {
+            if (_buttonTravel <= 0f || button == null || buttonVisual == null) return;
+
+            float depth = 1f - Mathf.Clamp01(DistanceToPressSurface() / _buttonTravel);
+            bool registered = button.State == InteractableState.Select;
+
+            if (depth > ReleasedDepth || registered)
+            {
+                if (!_pressing)
+                {
+                    _pressing = true;
+                    _pressRegistered = false;
+                    _pressMaxDepth = 0f;
+                    _pressStartedAt = Time.time;
+                }
+
+                _pressRegistered |= registered;
+                _pressMaxDepth = Mathf.Max(_pressMaxDepth, depth);
+                return;
+            }
+
+            if (!_pressing) return;
+            _pressing = false;
+
+            if (!_pressRegistered && _pressMaxDepth >= failedPressMinDepth)
+                LogFailedPress();
+        }
+
+        private void LogFailedPress()
+        {
+            // Nothing counts before Start is pressed.
+            if (Manager == null || !Manager.HasSessionStarted) return;
+
+            _summary.failedPressCount++;
+            if (_summary.firstFailedPressAt < 0f) _summary.firstFailedPressAt = LoggerNow();
+
+            string details = $"attempt={_summary.failedPressCount}" +
+                             $"|press_depth_pct={(_pressMaxDepth * 100f).ToString("F0", Inv)}" +
+                             $"|press_s={(Time.time - _pressStartedAt).ToString("F2", Inv)}" +
+                             $"|power_on={(_toaster.IsPoweredOn ? 1 : 0)}" +
+                             $"|toast_inside={(_toaster.ToastInside ? 1 : 0)}|state={_toaster.State}";
+
+            Manager.Log("task", "toaster_tried_to_activate", logName, _summary.failedPressCount, details);
+            RecordEvent("tried_to_activate", details);
+        }
+
+        // ------------------------------------------------------------------ //
         // JSON summary
         // ------------------------------------------------------------------ //
 
@@ -258,6 +371,8 @@ namespace CognitiveVR.Tasks
         public ToasterTaskSummary BuildSummary()
         {
             _summary.finalState = _toaster.State.ToString();
+            _summary.finalBurnSeverity = _toaster.CurrentBurnSeverity.ToString();
+            _summary.finalCookSeconds = _toaster.CookingElapsed;
 
             // Only fill outcome fields live if no completion snapshotted them.
             // Once done, the result at the moment of completion is the result.
@@ -306,19 +421,27 @@ namespace CognitiveVR.Tasks
             public int toastRemoveCount;
             public int checkCount;
             public int powerToggleCount;
+            /// <summary>Times the button was pushed partway but didn't register.</summary>
+            public int failedPressCount;
 
             // Key timestamps (t_logger_s clock, same as the CSV). -1 = never.
             public float activatedAt = -1f;
+            public float firstFailedPressAt = -1f;
             public float toastReadyAt = -1f;
             public float firstCheckAt = -1f;
             public float doneAt = -1f;
 
-            // Outcome.
+            // The toast as it was at the end. Differs from the outcome below if it
+            // went back in and kept cooking after the task was done.
+            public string finalBurnSeverity;
+            public float finalCookSeconds;
+
+            // Outcome, from the first time the cooked toast was taken out.
             public string finalState;
             public string burnSeverity;
             public float totalCookSeconds;
             public bool taskCompleted;
-            /// <summary>"toast_removed_ready" / "toast_removed_burnt" / "controller_done". Empty = not completed.</summary>
+            /// <summary>"toast_removed_ready" / "toast_removed_overcooked" / "toast_removed_burnt" / "controller_done". Empty = not completed.</summary>
             public string completedBy = "";
 
             /// <summary>"power_first" (toaster ran empty before the toast went in) / "toast_first". Empty = never cooked.</summary>

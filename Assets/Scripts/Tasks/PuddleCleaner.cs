@@ -1,4 +1,5 @@
 using System.Collections;
+using Oculus.Interaction;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -17,6 +18,8 @@ public class PuddleCleaner : MonoBehaviour
     public Collider spongeCollider;
     [Tooltip("Used if no collider is assigned. Leave empty to accept any object.")]
     public string spongeTag = "Sponge";
+    [Tooltip("Only wipe while the sponge/mop is being held. Stops a mop that is just standing where the puddle appears from counting as a wipe.")]
+    public bool requireHeld = true;
 
     [Header("Cleaning")]
     [Tooltip("Number of wipes to fully clean. 4 = 25% per wipe.")]
@@ -63,6 +66,7 @@ public class PuddleCleaner : MonoBehaviour
     void OnTriggerEnter(Collider other)
     {
         if (!IsSponge(other)) return;
+        if (requireHeld && !IsHeld(other)) return;
         if (Time.time - _lastWipeTime < cooldown) return;
         if (_wipes >= wipesToClean) return;
 
@@ -100,6 +104,24 @@ public class PuddleCleaner : MonoBehaviour
         if (!string.IsNullOrEmpty(spongeTag))
             return other.CompareTag(spongeTag) || (other.attachedRigidbody != null && other.attachedRigidbody.CompareTag(spongeTag));
         return true; // no filter set - anything triggers it
+    }
+
+    /// <summary>
+    /// True while a hand holds the object this collider belongs to, either through
+    /// its Grabbable or the wheelchair scene's DwellMagnetGrab. An object with
+    /// neither can't be held, so it always counts.
+    /// </summary>
+    static bool IsHeld(Collider other)
+    {
+        Rigidbody body = other.attachedRigidbody;
+        var magnets = FindObjectsByType<DwellMagnetGrab>(FindObjectsSortMode.None);
+        foreach (DwellMagnetGrab magnet in magnets)
+            if (body != null && magnet.Held == body) return true;
+
+        var grabbable = other.GetComponentInParent<Grabbable>();
+        if (grabbable != null) return grabbable.SelectingPointsCount > 0;
+
+        return magnets.Length == 0;
     }
 
     Vector3 ScaleForWipes(int wipes)

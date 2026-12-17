@@ -7371,7 +7371,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5875643889095611809, guid: 19a380763df631b42889ebcd4d7f9897, type: 3}
       propertyPath: _whenSelect.m_PersistentCalls.m_Calls.Array.data[1].m_Mode
-      value: 1
+      value: 5
       objectReference: {fileID: 0}
     - target: {fileID: 5875643889095611809, guid: 19a380763df631b42889ebcd4d7f9897, type: 3}
       propertyPath: _whenSelect.m_PersistentCalls.m_Calls.Array.data[2].m_Mode
@@ -7403,7 +7403,11 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5875643889095611809, guid: 19a380763df631b42889ebcd4d7f9897, type: 3}
       propertyPath: _whenSelect.m_PersistentCalls.m_Calls.Array.data[1].m_MethodName
-      value: CompleteLevel
+      value: CompleteThrough
+      objectReference: {fileID: 0}
+    - target: {fileID: 5875643889095611809, guid: 19a380763df631b42889ebcd4d7f9897, type: 3}
+      propertyPath: _whenSelect.m_PersistentCalls.m_Calls.Array.data[1].m_Arguments.m_StringArgument
+      value: Climb Part 2
       objectReference: {fileID: 0}
     - target: {fileID: 5875643889095611809, guid: 19a380763df631b42889ebcd4d7f9897, type: 3}
       propertyPath: _whenSelect.m_PersistentCalls.m_Calls.Array.data[2].m_MethodName
@@ -12095,7 +12099,7 @@ GameObject:
   m_Component:
   - component: {fileID: 626559882}
   m_Layer: 7
-  m_Name: chairpoSE
+  m_Name: ladderPose
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -16954,7 +16958,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d3f90e0b822fee24dace37e10b420faf, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Oculus.Interaction.Samples.RespawnOnDropScene
-  _yThresholdForRespawn: -10
+  _yThresholdForRespawn: 0.3
   _whenRespawned:
     m_PersistentCalls:
       m_Calls: []
@@ -21985,7 +21989,7 @@ GameObject:
   - component: {fileID: 1167135299}
   - component: {fileID: 1167135306}
   m_Layer: 11
-  m_Name: Chair_2
+  m_Name: Ladder
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -31949,7 +31953,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1604699203}
   m_Layer: 7
-  m_Name: chairpoSE
+  m_Name: ladderPose
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -35683,7 +35687,7 @@ GameObject:
   - component: {fileID: 1870859292}
   - component: {fileID: 1870859291}
   m_Layer: 0
-  m_Name: chair
+  m_Name: ladder
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -37000,7 +37004,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d3f90e0b822fee24dace37e10b420faf, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Oculus.Interaction.Samples.RespawnOnDropScene
-  _yThresholdForRespawn: 0
+  _yThresholdForRespawn: 0.3
   _whenRespawned:
     m_PersistentCalls:
       m_Calls: []
@@ -43771,7 +43775,7 @@ GameObject:
   - component: {fileID: 3508706864122418738}
   - component: {fileID: 9118510439100020952}
   m_Layer: 11
-  m_Name: Chair_2
+  m_Name: Ladder
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -46576,7 +46580,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d3f90e0b822fee24dace37e10b420faf, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Oculus.Interaction.Samples.RespawnOnDropScene
-  _yThresholdForRespawn: -5
+  _yThresholdForRespawn: 0.3
   _whenRespawned:
     m_PersistentCalls:
       m_Calls: []
@@ -47469,7 +47473,7 @@ GameObject:
   - component: {fileID: 3574697729885903368}
   - component: {fileID: 8168151198915173352}
   m_Layer: 0
-  m_Name: chair
+  m_Name: ladder
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0

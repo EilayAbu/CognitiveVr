@@ -144,6 +144,14 @@ namespace CognitiveVR.Core
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+        // Never written to the data, not even as a pose row's looking_at.
+        // Puerta_alta / Puerta_baja = the fridge's upper and lower door.
+        private const string HiddenNamePrefix = "Puerta_";
+
+        // DoorFrameLeft / Right / Top are part of the front door.
+        private const string DoorFramePrefix = "DoorFrame";
+        private const string DoorName = "Door";
+
         /// <summary>Convenience access (last one enabled wins).</summary>
         public static GazeObjectTracker Instance { get; private set; }
 
@@ -352,8 +360,15 @@ namespace CognitiveVR.Core
                 // Resolve now (cached, so this is a dictionary lookup) so ignored
                 // scenery can be filtered before it enters the dwell state machine.
                 rawName = ResolveName(hitObject);
-                if (IsIgnored(rawName))
+                if (rawName.StartsWith(HiddenNamePrefix, StringComparison.Ordinal))
+                {
+                    hitObject = null;
+                    rawName = null;
+                }
+                else if (IsIgnored(rawName))
+                {
                     hitObject = null; // behaves exactly like empty space below
+                }
             }
 
             _rawGazeTarget = rawName ?? "";
@@ -362,9 +377,13 @@ namespace CognitiveVR.Core
                 Debug.DrawRay(eye.position, eye.forward * _maxGazeDistance,
                     hitObject != null ? Color.green : Color.red);
 
-            // Still on the same object: accumulate.
-            if (hitObject != null && hitObject == _currentTarget)
+            // Still on the same object: accumulate. The front door and its frame
+            // are separate colliders but one object, so crossing between them
+            // doesn't end the look.
+            if (hitObject != null &&
+                (hitObject == _currentTarget || (rawName == DoorName && _currentName == DoorName)))
             {
+                _currentTarget = hitObject;
                 _currentLookTime += Time.deltaTime;
                 _lastHitDistance = hitDistance;
                 _graceTimer = 0f;
@@ -974,6 +993,9 @@ namespace CognitiveVR.Core
                     break;
                 }
             }
+
+            if (resolved.StartsWith(DoorFramePrefix, StringComparison.Ordinal))
+                resolved = DoorName;
 
             _nameCache[target] = resolved;
             return resolved;

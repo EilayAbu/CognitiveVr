@@ -91,6 +91,10 @@ namespace CognitiveVR.Tasks
 
         private static ExperimentDataManager Manager => ExperimentDataManager.Instance;
 
+        /// <summary>Seconds from the rain alert until the window opens. -1 = no window assigned.</summary>
+        public float WindowOpenDelay =>
+            windowController != null && windowController.Model != null ? windowController.Model.OpenDelay : -1f;
+
         private void Awake()
         {
             if (sessionTimer == null)

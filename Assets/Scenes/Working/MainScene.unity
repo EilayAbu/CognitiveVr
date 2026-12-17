@@ -281,6 +281,24 @@ GameObject:
   m_CorrespondingSourceObject: {fileID: 3395385423365301421, guid: ed1180e5228c91c41be2f4bf3ea416c2, type: 3}
   m_PrefabInstance: {fileID: 8306448086638757683}
   m_PrefabAsset: {fileID: 0}
+--- !u!114 &15506718
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 15506717}
+  m_Enabled: 0
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5fea29bb7c508c244a1f805a5fd3fc4d, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Outline
+  outlineMode: 0
+  outlineColor: {r: 1, g: 0.9607843, b: 0, a: 1}
+  outlineWidth: 10
+  precomputeOutline: 0
+  bakeKeys: []
+  bakeValues: []
 --- !u!1 &35595773
 GameObject:
   m_ObjectHideFlags: 0
@@ -6354,6 +6372,10 @@ MonoBehaviour:
   logName: Toaster
   trackLid: 1
   trackToastPresence: 1
+  trackFailedPresses: 1
+  failedPressMinDepth: 0.33
+  button: {fileID: 0}
+  buttonVisual: {fileID: 0}
 --- !u!1001 &365552535
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -7879,6 +7901,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CognitiveVR.Core.OutOfBoundsVolume
   padding: 0
+  wallMargin: 0.1
   enableFloorCheck: 1
   respawnBelowWorldY: -0.5
   enableDebugLogs: 0
@@ -12106,6 +12129,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::PuddleCleaner
   spongeCollider: {fileID: 128041049}
   spongeTag: Sponge
+  requireHeld: 1
   wipesToClean: 3
   shrinkDuration: 0.25
   cooldown: 0.5
@@ -13654,7 +13678,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!114 &790609520
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -27700,6 +27724,7 @@ MonoBehaviour:
   realExitDistance: 0.2
   lateralMargin: 0.5
   oneShot: 1
+  silenceScenarioOnEnd: 1
   onSessionComplete:
     m_PersistentCalls:
       m_Calls:
@@ -58570,6 +58595,10 @@ PrefabInstance:
       value: -0.949
       objectReference: {fileID: 0}
     - target: {fileID: 622383744777949336, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+      propertyPath: _outline
+      value: 
+      objectReference: {fileID: 15506718}
+    - target: {fileID: 622383744777949336, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: _headTransformOverride
       value: 
       objectReference: {fileID: 1080199422}
@@ -58672,14 +58701,6 @@ PrefabInstance:
     - target: {fileID: 3673037496395244702, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: m_LocalPosition.z
       value: -1.439
-      objectReference: {fileID: 0}
-    - target: {fileID: 3717295600852783046, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
-      propertyPath: outlineColor.b
-      value: 0
-      objectReference: {fileID: 0}
-    - target: {fileID: 3717295600852783046, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
-      propertyPath: outlineColor.g
-      value: 0.9607843
       objectReference: {fileID: 0}
     - target: {fileID: 3787894412627917875, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
       propertyPath: m_Name
@@ -58959,6 +58980,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     m_RemovedComponents:
     - {fileID: 3650989587318852224, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
+    - {fileID: 3717295600852783046, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
     m_RemovedGameObjects: []
     m_AddedGameObjects:
     - targetCorrespondingSourceObject: {fileID: 6284939458276148047, guid: 4855c02185f84dc47a8d3fdf56e7ab93, type: 3}
@@ -59069,6 +59091,7 @@ MonoBehaviour:
   hintRelay: {fileID: 2081887975}
   reachZone: {fileID: 2081887976}
   logName: KeyTask
+  reachCountsAsInitiative: 1
   head: {fileID: 0}
   visitEnterMargin: 0.1
   visitExitMargin: 0.2
@@ -71032,7 +71055,10 @@ PrefabInstance:
     - targetCorrespondingSourceObject: {fileID: 6037103968092644679, guid: ed1180e5228c91c41be2f4bf3ea416c2, type: 3}
       insertIndex: 43
       addedObject: {fileID: 2113346035}
-    m_AddedComponents: []
+    m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: 3395385423365301421, guid: ed1180e5228c91c41be2f4bf3ea416c2, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 15506718}
   m_SourcePrefab: {fileID: 100100000, guid: ed1180e5228c91c41be2f4bf3ea416c2, type: 3}
 --- !u!4 &8306448086638757684 stripped
 Transform:

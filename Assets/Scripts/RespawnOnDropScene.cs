@@ -18,6 +18,7 @@
  * limitations under the License.
  */
 
+using CognitiveVR.Core;
 using UnityEngine;
 using UnityEngine.Events;
 
@@ -60,6 +61,24 @@ namespace Oculus.Interaction.Samples
         private Rigidbody _rigidBody;
         private int _sleepCountDown;
 
+        // Wall check (OutOfBoundsVolume, e.g. wallOutBoundry). Objects that also have
+        // a RespawnableObject are left to it.
+        private const float WallCheckInterval = 0.25f;
+        private Transform _initialParent;
+        private Grabbable _grabbable;
+        private bool _checkWalls;
+        private float _nextWallCheckAt;
+
+        protected virtual void Start()
+        {
+            _initialParent = transform.parent;
+            _grabbable = GetComponentInChildren<Grabbable>();
+
+            // Something that starts behind the wall has nowhere better to return to.
+            _checkWalls = GetComponent<RespawnableObject>() == null &&
+                          !OutOfBoundsVolume.IsInsideAnyVolume(transform.position, out _);
+        }
+
         protected virtual void OnEnable()
         {
             _initialPosition = transform.position;
@@ -76,7 +95,19 @@ namespace Oculus.Interaction.Samples
             if (transform.position.y < _yThresholdForRespawn)
             {
                 Respawn();
+                return;
             }
+
+            if (!_checkWalls || Time.time < _nextWallCheckAt) return;
+            _nextWallCheckAt = Time.time + WallCheckInterval;
+
+            // Never out of a hand, and never out of the bag or the lunch box: those
+            // carry the object as their child and come back with it.
+            if (transform.parent != _initialParent) return;
+            if (_grabbable != null && _grabbable.SelectingPointsCount > 0) return;
+
+            if (OutOfBoundsVolume.IsInsideAnyVolume(transform.position, out _))
+                Respawn();
         }
 
         protected virtual void FixedUpdate()

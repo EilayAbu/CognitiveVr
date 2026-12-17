@@ -174,6 +174,45 @@ namespace CognitiveVR.Tutorial
             if (_signals >= Mathf.Max(1, level.signalsNeeded)) Finish();
         }
 
+        /// <summary>
+        /// Finishes every level from the current one up to and including the one
+        /// named <paramref name="levelName"/>, e.g. the red button over the cube:
+        /// pressing it means the player already placed the cube and stepped on it,
+        /// so no climbing instruction may play afterwards. Unlike
+        /// <see cref="CompleteLevel"/> it also works in the pause between two levels.
+        /// Does nothing once that level is done.
+        /// </summary>
+        public void CompleteThrough(string levelName)
+        {
+            if (!_running) return;
+
+            int target = Array.FindIndex(levels, l => l.name == levelName);
+            if (target < 0)
+            {
+                Debug.LogWarning($"[Tutorial] No level named '{levelName}'.", this);
+                CompleteLevel();
+                return;
+            }
+
+            if (_index > target || (_index == target && _closing)) return;
+
+            // Drop the pending "next level" and anything still being said.
+            StopAllCoroutines();
+            Unhook();
+            if (speaker != null) speaker.Stop();
+
+            while (_index < target)
+            {
+                _index++;
+                SetActiveAll(levels[_index].show, true);
+                SetActiveAll(levels[_index].hide, false);
+            }
+
+            Log($"finished through level {target + 1}: {levelName}");
+            _closing = false;
+            Finish();
+        }
+
         /// <summary>Debug / skip button. Ends the current level regardless of its goal.</summary>
         public void SkipLevel()
         {

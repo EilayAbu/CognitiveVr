@@ -44,6 +44,9 @@ namespace CognitiveVR.Core
 
         private float _startTime;
 
+        /// <summary>Seconds after Start at which the ending plays by itself.</summary>
+        public float AutoEndAfterSeconds => autoEndAfterSeconds;
+
         private void Awake()
         {
             if (sessionTimer == null) sessionTimer = FindFirstObjectByType<SessionTimer>();

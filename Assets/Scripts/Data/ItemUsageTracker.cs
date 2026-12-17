@@ -14,6 +14,8 @@ namespace CognitiveVR.Data
     /// Aggregation means: an item grabbed by hand tracking AND controller
     /// interactables still logs one clean select/unselect pair, and a
     /// hand-to-hand transfer with overlap stays one continuous hold.
+    /// The backpack's storage slots are skipped, so the bag's rows are only
+    /// about a hand on the bag itself.
     ///
     /// Works for grabbable props and poke buttons alike. Does not modify any
     /// existing component. Do NOT also wire the same item's
@@ -89,7 +91,7 @@ namespace CognitiveVR.Data
 
             foreach (MonoBehaviour mb in GetComponentsInChildren<MonoBehaviour>(true))
             {
-                if (mb is IInteractableView view)
+                if (mb is IInteractableView view && !IsInOwnSlot(mb))
                 {
                     _views.Add(view);
                 }
@@ -118,6 +120,16 @@ namespace CognitiveVR.Data
                         + " - floor contacts will not be detected. Move this component onto the Rigidbody object.", this);
                 }
             }
+        }
+
+        /// <summary>
+        /// True for the storage slots inside the backpack. An item sitting in a
+        /// slot keeps that slot selected, which would log the bag as held.
+        /// </summary>
+        private bool IsInOwnSlot(MonoBehaviour interactable)
+        {
+            var slot = interactable.GetComponentInParent<CognitiveVR.Interaction.BackpackSlot>(true);
+            return slot != null && slot.transform.IsChildOf(transform);
         }
 
         private void OnEnable()

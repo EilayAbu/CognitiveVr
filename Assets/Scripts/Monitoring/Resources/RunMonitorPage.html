@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Run monitor</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f5f7; --card: #ffffff; --text: #17191c; --dim: #5c6370; --line: #dfe2e7;
+    --doing: #1f5fd0; --doing-bg: #e8f0fe; --done: #1b7a3d; --missed: #b3341f; --btn: #1f5fd0; --btn-text: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111316; --card: #1b1e23; --text: #eceef1; --dim: #a0a7b3; --line: #2e333b;
+      --doing: #8ab4ff; --doing-bg: #1b2a44; --done: #6fd08f; --missed: #ff9b87; --btn: #3b78e7; --btn-text: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0 auto; max-width: 560px; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 12px 14px calc(170px + env(safe-area-inset-bottom));
+  }
+  h2 { font-size: 15px; margin: 22px 2px 8px; color: var(--dim); font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  #link { font-size: 14px; color: var(--dim); margin: 2px 2px 8px; }
+  #link.bad { color: var(--missed); font-weight: 600; }
+  #clock { padding: 14px 16px; }
+  #clock .row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  #elapsed { font-size: 44px; font-weight: 650; line-height: 1.1; }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #left { color: var(--dim); }
+  #phase { margin-top: 2px; color: var(--dim); }
+  .item { display: flex; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--line); align-items: baseline; }
+  .item:first-child { border-top: 0; }
+  .item .main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .item .note { color: var(--dim); font-size: 14px; white-space: pre-line; }
+  .state { font-size: 13px; font-weight: 600; color: var(--dim); }
+  .doing { background: var(--doing-bg); }
+  .doing .state, .doing .num { color: var(--doing); }
+  .done .state { color: var(--done); }
+  .missed .state { color: var(--missed); }
+  .waiting .name { color: var(--dim); }
+  .empty { padding: 12px 14px; color: var(--dim); }
+  button {
+    font: inherit; font-weight: 600; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text); padding: 10px 14px; min-height: 44px;
+  }
+  button.main-btn { background: var(--btn); color: var(--btn-text); border-color: transparent; width: 100%; min-height: 50px; }
+  button:disabled { opacity: .55; }
+  #bar {
+    position: fixed; inset: auto 0 0 0; background: var(--bg); border-top: 1px solid var(--line);
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  }
+  #bar > div { max-width: 532px; margin: 0 auto; }
+  #msg { font-size: 14px; color: var(--dim); margin-bottom: 8px; overflow-wrap: anywhere; }
+  #msg:empty { display: none; }
+  #msg.bad { color: var(--missed); }
+  #login { padding: 20px 16px; margin-top: 12vh; }
+  #login h1 { font-size: 20px; margin: 0 0 4px; }
+  #login p { margin: 0 0 14px; color: var(--dim); }
+  #code {
+    width: 100%; font-size: 28px; text-align: center; letter-spacing: .2em; padding: 10px; margin-bottom: 12px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text);
+  }
+  #loginMsg { color: var(--missed); margin-top: 10px; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<form id="login" class="card" hidden>
+  <h1>Connect to the headset</h1>
+  <p><label for="code">Type the 6-digit code shown in the headset.</label></p>
+  <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]*">
+  <button class="main-btn">Connect</button>
+  <div id="loginMsg" role="alert"></div>
+</form>
+
+<main id="app" hidden>
+  <div id="link" role="status"></div>
+  <section id="clock" class="card">
+    <div class="row"><span id="elapsed" class="num">0:00</span><span id="left" class="num"></span></div>
+    <div id="phase"></div>
+  </section>
+
+  <h2>Coming next</h2>
+  <div id="upcoming" class="card"></div>
+
+  <h2>Tasks</h2>
+  <div id="tasks" class="card"></div>
+
+  <h2>Earlier runs</h2>
+  <div id="runs" class="card"></div>
+  <p><button id="forget" hidden>Delete the copies saved on this phone</button></p>
+</main>
+
+<div id="bar" hidden><div>
+  <div id="msg" role="status"></div>
+  <button id="export" class="main-btn">Export this run</button>
+</div></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const CODE_KEY = 'runMonitorCode';
+
+let code = '';
+try { code = localStorage.getItem(CODE_KEY) || ''; } catch (e) {}
+
+let state = null;        // last status from the headset
+let stateAt = 0;         // performance.now() when it arrived
+let online = false;
+let files = [];          // run files on the headset
+let saved = {};          // file name -> Uint8Array kept on this phone
+let busy = false;
+let wholeRun = '';       // run whose final files are all on this phone
+let copiedUpTo = -1;     // run time of the last full copy, in seconds
+
+// ---------- talking to the headset ----------
+
+class Refused extends Error {}
+
+async function api(path) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 6000);
+  try {
+    const res = await fetch(path, { headers: { 'X-Code': code }, cache: 'no-store', signal: stop.signal });
+    if (res.status === 403) throw new Refused('Wrong code.');
+    if (res.status === 429) throw new Refused('Too many wrong codes. Wait a minute and try again.');
+    if (!res.ok) throw new Error('Headset answered ' + res.status);
+    const body = new Uint8Array(await res.arrayBuffer());
+    return { body, size: Number(res.headers.get('X-File-Size') || 0) };
+  } finally { clearTimeout(timer); }
+}
+const apiJson = async path => JSON.parse(new TextDecoder().decode((await api(path)).body));
+
+// Fetches only the bytes this phone doesn't have yet.
+async function fetchFile(name, have) {
+  let data = have || new Uint8Array(0);
+  for (;;) {
+    const part = await api('/api/file?name=' + encodeURIComponent(name) + '&from=' + data.length);
+    if (part.size < data.length) { data = new Uint8Array(0); continue; } // replaced by a shorter file
+    if (part.body.length) {
+      const joined = new Uint8Array(data.length + part.body.length);
+      joined.set(data); joined.set(part.body, data.length);
+      data = joined;
+    }
+    if (data.length >= part.size || !part.body.length) return data;
+  }
+}
+// The summary is rewritten whole, so the bytes already here can't be reused.
+const isRewritten = name => name.endsWith('.json');
+const runOf = name => name.replace(/_(events|gaze|summary)\.(csv|json)$/, '');
+
+// ---------- copy kept on this phone ----------
+
+const db = new Promise(resolve => {
+  try {
+    const open = indexedDB.open('runMonitor', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('files');
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => resolve(null);
+  } catch (e) { resolve(null); }
+});
+async function keep(name, data) {
+  saved[name] = data;
+  const d = await db;
+  if (d) try { d.transaction('files', 'readwrite').objectStore('files').put(data, name); } catch (e) {}
+}
+async function loadSaved() {
+  const d = await db;
+  if (!d) return;
+  await new Promise(resolve => {
+    const cursor = d.transaction('files').objectStore('files').openCursor();
+    cursor.onerror = resolve;
+    cursor.onsuccess = () => {
+      const c = cursor.result;
+      if (!c) return resolve();
+      saved[c.key] = c.value; c.continue();
+    };
+  });
+}
+
+// ---------- loops ----------
+
+// False = the code was refused and the login is showing.
+async function updateState() {
+  try {
+    const before = state || {};
+    state = await apiJson('/api/state');
+    stateAt = performance.now();
+    online = true;
+    // New run, or it just ended: copy right away, not at the next round.
+    if (before.run !== state.run || before.phase !== state.phase) syncFiles();
+  } catch (e) {
+    if (e instanceof Refused) { showLogin(e.message); return false; }
+    online = false;
+  }
+  render();
+  return true;
+}
+async function pollState() {
+  if (await updateState()) setTimeout(pollState, online ? 1000 : 2000);
+}
+
+let syncing = false, syncAgain = false;
+async function syncFiles() {
+  if (!online) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  const { run, phase, elapsed } = state;
+  try {
+    files = await apiJson('/api/files');
+    if (state && state.run) {
+      for (const f of files) {
+        if (runOf(f.name) !== state.run) continue;
+        // Always ask: the listed size can be out of date while the file is being written.
+        const have = saved[f.name];
+        const data = await fetchFile(f.name, isRewritten(f.name) ? null : have);
+        if (!have || isRewritten(f.name) || data.length !== have.length) await keep(f.name, data);
+      }
+      copiedUpTo = elapsed;
+      if (phase === 'ended' && state.run === run) wholeRun = run;
+    }
+  } catch (e) { /* Wi-Fi dropped: the next round continues from here. */ }
+  syncing = false;
+  render(); renderRuns();
+  if (syncAgain) { syncAgain = false; syncFiles(); }
+}
+
+// ---------- drawing ----------
+
+const clock = s => {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+};
+const now = () => !state ? 0 :
+  state.elapsed + (state.phase === 'running' && online ? (performance.now() - stateAt) / 1000 : 0);
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function row(cls, name, note, stateText, time) {
+  const r = el('div', 'item ' + cls), main = el('div', 'main');
+  main.append(el('div', 'name', name));
+  if (note) main.append(el('div', 'note', note));
+  r.append(main);
+  if (stateText) r.append(el('span', 'state', stateText));
+  if (time) r.append(el('span', 'num', time));
+  return r;
+}
+
+const PHASES = {
+  tutorial: 'In the tutorial. The run has not started.',
+  ready: 'Instructions. Waiting for Start.',
+  running: 'Running',
+};
+const ENDS = { exit_player: 'left the house', simulation_timeout: 'time ran out', quit: 'the app was closed', manual: 'ended by hand' };
+const STATES = { waiting: 'Waiting', doing: 'Doing', done: 'Done', missed: 'Not done' };
+
+function render() {
+  const link = $('link');
+  const whole = state && state.phase === 'ended' && wholeRun === state.run;
+  link.className = online || whole ? '' : 'bad';
+  link.textContent = whole ? 'The whole run is saved on this phone. The headset can come off.'
+    : online && state.phase === 'ended' ? 'Copying the end of the run. Keep the headset on.'
+    : online ? 'Connected to the headset. Keep this page open and the screen on.'
+    : state ? 'No answer. The headset is asleep, the app is closed, or the Wi-Fi dropped. Trying again. Showing the last update, at ' + clock(state.elapsed) + '.'
+    : 'No answer from the headset. Trying again.';
+  if (!state) return;
+
+  const t = now();
+  $('elapsed').textContent = clock(t);
+  $('left').textContent = state.phase === 'running' && state.total ? clock(state.total - t) + ' left' : '';
+  let phase = PHASES[state.phase] || '';
+  if (state.phase === 'ended') phase = 'Finished: ' + (ENDS[state.endReason] || state.endReason);
+  $('phase').textContent = (state.participant ? state.participant + '. ' : '') + phase;
+
+  const up = $('upcoming');
+  up.replaceChildren(...state.upcoming.map(u => row('', u.name, u.note, '',
+    state.phase === 'running' ? (u.at - t > 0 ? 'in ' + clock(u.at - t + 0.99) : 'now') : 'at ' + clock(u.at))));
+  if (!state.upcoming.length)
+    up.append(el('div', 'empty', state.phase === 'tutorial' ? 'Shown once the main scene opens.' : 'Nothing more is scheduled.'));
+
+  $('tasks').replaceChildren(...state.tasks.map(k => {
+    const end = k.end >= 0 ? k.end : t;
+    return row(k.status, k.name, k.note, STATES[k.status], k.start >= 0 ? clock(end - k.start) : '');
+  }));
+
+  $('export').disabled = busy || !state.run;
+}
+
+function renderRuns() {
+  const current = state && state.run;
+  const runs = new Map();
+  for (const f of files) runs.set(runOf(f.name), 'On the headset');
+  for (const name of Object.keys(saved)) {
+    const run = runOf(name);
+    if (!runs.has(run)) runs.set(run, 'Only on this phone');
+  }
+  runs.delete(current);
+
+  const box = $('runs');
+  box.replaceChildren(...[...runs].sort((a, b) => dateOf(b[0]).localeCompare(dateOf(a[0]))).map(([run, where]) => {
+    const r = row('', run, where);
+    const b = el('button', '', 'Export');
+    b.setAttribute('aria-label', 'Export ' + run);
+    b.onclick = () => exportRun(run);
+    r.append(b);
+    return r;
+  }));
+  if (!runs.size) box.append(el('div', 'empty', 'None yet.'));
+  $('forget').hidden = !Object.keys(saved).length;
+}
+const dateOf = run => run.slice(-15);
+
+// ---------- export ----------
+
+function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'bad' : ''; }
+
+async function exportRun(run) {
+  if (busy) return;
+  busy = true; render(); say('Getting the files...');
+  try {
+    let names = files.filter(f => runOf(f.name) === run).map(f => f.name);
+    let complete = true;
+    const out = [];
+    try {
+      files = await apiJson('/api/files');
+      names = files.filter(f => runOf(f.name) === run).map(f => f.name);
+      for (const name of names) {
+        const data = await fetchFile(name, isRewritten(name) ? null : saved[name]);
+        if (saved[name] || run === state.run) await keep(name, data);
+        out.push([name, data]);
+      }
+    } catch (e) {
+      complete = false;
+      out.length = 0;
+    }
+    if (!out.length)
+      for (const name of Object.keys(saved)) if (runOf(name) === run) out.push([name, saved[name]]);
+    if (!out.length) return say('The headset did not answer and this phone has no copy of that run.', true);
+
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([zip(out)], { type: 'application/zip' }));
+    link.download = run + '.zip';
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+
+    const summary = out.find(([n]) => n.endsWith('_summary.json'));
+    let ended = false;
+    try { ended = JSON.parse(new TextDecoder().decode(summary[1])).endReason !== 'in_progress'; } catch (e) {}
+    say('Saved ' + run + '.zip with ' + out.length + ' files.' +
+      (ended ? '' : ' The run had not ended yet, so ' + (summary ? 'the summary is only up to that point.' : 'there is no summary file yet.')) +
+      (complete || wholeRun === run ? '' : ' The headset did not answer, so this is the copy kept on this phone' +
+        (state && run === state.run && copiedUpTo >= 0 ? ', which stops at ' + clock(copiedUpTo) : '') +
+        '. The full run is still on the headset: open the app and export it from Earlier runs.'),
+      !complete && wholeRun !== run);
+  } catch (e) {
+    say('Export failed: ' + e.message, true);
+  } finally { busy = false; render(); }
+}
+
+// A plain uncompressed zip, built here so it also works with the headset off.
+function zip(list) {
+  const table = new Uint32Array(256).map((_, n) => {
+    for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+    return n;
+  });
+  const crc = d => { let c = -1; for (const b of d) c = table[(c ^ b) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+  const d = new Date();
+  const time = d.getHours() << 11 | d.getMinutes() << 5 | d.getSeconds() >> 1;
+  const date = (d.getFullYear() - 1980) << 9 | (d.getMonth() + 1) << 5 | d.getDate();
+  const parts = [], index = [];
+  let offset = 0;
+  for (const [name, data] of list) {
+    const n = new TextEncoder().encode(name);
+    const common = new DataView(new ArrayBuffer(26));
+    [[0, 20], [2, 0x0800], [4, 0], [6, time], [8, date]].forEach(([p, v]) => common.setUint16(p, v, true));
+    common.setUint32(10, crc(data), true);
+    common.setUint32(14, data.length, true);
+    common.setUint32(18, data.length, true);
+    common.setUint16(22, n.length, true);
+    const head = new Uint8Array(30 + n.length);
+    new DataView(head.buffer).setUint32(0, 0x04034b50, true);
+    head.set(new Uint8Array(common.buffer), 4); head.set(n, 30);
+    const entry = new Uint8Array(46 + n.length), v = new DataView(entry.buffer);
+    v.setUint32(0, 0x02014b50, true); v.setUint16(4, 20, true);
+    entry.set(new Uint8Array(common.buffer), 6);
+    v.setUint32(42, offset, true); entry.set(n, 46);
+    parts.push(head, data); index.push(entry);
+    offset += head.length + data.length;
+  }
+  const size = index.reduce((s, e) => s + e.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, list.length, true); end.setUint16(10, list.length, true);
+  end.setUint32(12, size, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...index, end.buffer]);
+}
+
+// ---------- start ----------
+
+function showLogin(message) {
+  $('app').hidden = $('bar').hidden = true;
+  $('login').hidden = false;
+  $('loginMsg').textContent = message && code ? message : '';
+  $('code').value = '';
+  $('code').focus();
+}
+function showApp() {
+  $('login').hidden = true;
+  $('app').hidden = $('bar').hidden = false;
+  render(); renderRuns(); pollState();
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const typed = $('code').value.trim();
+  if (!/^\d{6}$/.test(typed)) { $('loginMsg').textContent = 'The code is 6 digits.'; return; }
+  code = typed;
+  try {
+    await apiJson('/api/state');
+    try { localStorage.setItem(CODE_KEY, code); } catch (err) {}
+    showApp();
+  } catch (err) {
+    $('loginMsg').textContent = err instanceof Refused ? err.message : 'The headset did not answer. Are both on the same Wi-Fi?';
+  }
+};
+$('export').onclick = () => exportRun(state.run);
+$('forget').onclick = async () => {
+  if (!confirm('Delete the run copies saved in this browser? Files on the headset and files you exported stay.')) return;
+  saved = {};
+  const d = await db;
+  if (d) d.transaction('files', 'readwrite').objectStore('files').clear();
+  renderRuns();
+};
+
+// A phone that was locked or in another app stops asking. Catch up at once.
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && !$('app').hidden && await updateState()) syncFiles();
+});
+
+setInterval(() => { if (!$('app').hidden) render(); }, 500);
+setInterval(() => { if (!$('app').hidden) syncFiles(); }, 4000);
+loadSaved().then(() => code ? showApp() : showLogin());
+</script>
+</body>
+</html>

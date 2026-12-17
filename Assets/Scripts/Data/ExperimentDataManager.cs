@@ -37,6 +37,27 @@ namespace CognitiveVR.Data
     {
         public static ExperimentDataManager Instance { get; private set; }
 
+        /// <summary>
+        /// Every row as it is written: category, event, object, value, details,
+        /// t_session_s (-1 before Start). Used by the phone page (RunMonitor).
+        /// </summary>
+        public static event Action<string, string, string, float?, string, float> RowLogged;
+
+        public string ParticipantId => participantId;
+
+        /// <summary>Start of this run's file names, e.g. "P00_20261207_110218".</summary>
+        public string RunName { get; private set; } = "";
+
+        /// <summary>Items that count for bag_task_complete. Empty until Start.</summary>
+        public IReadOnlyList<string> NeededBagItems => _bagTaskItems ?? (IReadOnlyList<string>)Array.Empty<string>();
+
+        /// <summary>Everything in the bag right now, in the order it was packed.</summary>
+        public IReadOnlyList<string> BagContents =>
+            backpack != null ? backpack.StoredItemNames : Array.Empty<string>();
+
+        /// <summary>Needed items that are not in the bag right now.</summary>
+        public List<string> GetMissingBagItems() => MissingBagItems(BagContents);
+
         /// <summary>True once the session ended and Log() drops new rows.</summary>
         public bool IsLoggingClosed => _loggingClosed;
 
@@ -118,6 +139,11 @@ namespace CognitiveVR.Data
         private readonly Dictionary<string, float> _lastHoverEnter = new Dictionary<string, float>();
         private readonly Dictionary<string, ItemSummary> _itemStats = new Dictionary<string, ItemSummary>();
         private readonly List<string> _packingOrder = new List<string>();
+
+        // Items the participant has to pack: every ItemUsageTracker with Bag
+        // Collection Measurement ticked. Null until the session starts.
+        private List<string> _bagTaskItems;
+        private readonly BagTaskSummary _bagTask = new BagTaskSummary();
 
         // Pose sampling / head path.
         private float _nextPoseSampleAt;
@@ -584,6 +610,53 @@ namespace CognitiveVR.Data
 
             Log("session", "session_start", "", null,
                 sessionTimer != null ? $"wall_clock_start={sessionTimer.WallClockFormatted}" : null);
+
+            FindBagTaskItems();
+        }
+
+        /// <summary>
+        /// Lists the needed items by their tag. Includes inactive objects, so an
+        /// item that only appears later can't be missed.
+        /// </summary>
+        private void FindBagTaskItems()
+        {
+            if (_bagTaskItems != null) return;
+
+            _bagTaskItems = new List<string>();
+            foreach (ItemUsageTracker item in FindObjectsByType<ItemUsageTracker>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (item.BagCollectionMeasurement && !_bagTaskItems.Contains(item.ItemName))
+                    _bagTaskItems.Add(item.ItemName);
+            }
+            _bagTaskItems.Sort(StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// bag_task_complete: written once, the first time every needed item is in
+        /// the bag at the same moment. value = t_logger_s.
+        /// </summary>
+        private void CheckBagTaskComplete(string lastItem)
+        {
+            if (_bagTask.completed || !HasSessionStarted || backpack == null) return;
+
+            FindBagTaskItems();
+            if (_bagTaskItems.Count == 0 || MissingBagItems(backpack.StoredItemNames).Count > 0) return;
+
+            _bagTask.completed = true;
+            _bagTask.completedAt = LoggerElapsed;
+            _bagTask.completedAtSession = SessionElapsed;
+
+            Log("task", "bag_task_complete", "BagTask", _bagTask.completedAt,
+                $"items={_bagTaskItems.Count}|last_item={lastItem}" +
+                (SessionElapsed >= 0f ? $"|t_session_s={SessionElapsed.ToString("F2", Inv)}" : "") +
+                $"|needed={string.Join(";", _bagTaskItems)}");
+        }
+
+        private List<string> MissingBagItems(IEnumerable<string> bagContents)
+        {
+            var missing = new List<string>(_bagTaskItems ?? new List<string>());
+            foreach (string item in bagContents) missing.Remove(item);
+            return missing;
         }
 
         private void HandleSessionEnded()
@@ -612,12 +685,27 @@ namespace CognitiveVR.Data
             }
 
             Log("backpack", "item_in", itemName, null, slot != null ? $"slot={slot.name}" : null);
+            LogBagItems();
+
+            CheckBagTaskComplete(itemName);
         }
 
         private void HandleBackpackItemExited(string itemName, BackpackSlot slot)
         {
             GetStats(itemName).backpackOutCount++;
             Log("backpack", "item_out", itemName, null, slot != null ? $"slot={slot.name}" : null);
+            LogBagItems();
+        }
+
+        /// <summary>
+        /// bag_items: written right after every item_in / item_out. Lists everything
+        /// in the bag after that change, in the order it was packed. value = how many.
+        /// </summary>
+        private void LogBagItems()
+        {
+            IReadOnlyList<string> items = BagContents;
+            Log("backpack", "bag_items", "Bag", items.Count,
+                items.Count > 0 ? string.Join(", ", items) : "empty");
         }
 
         // ------------------------------------------------------------------ //
@@ -692,6 +780,17 @@ namespace CognitiveVR.Data
             {
                 Debug.Log($"[Data {tLogger}s] {category}/{eventName} {objectName} {details}");
             }
+
+            try
+            {
+                RowLogged?.Invoke(category, eventName, objectName, value, details,
+                    _sessionStarted && sessionTimer != null ? sessionTimer.ElapsedTime : -1f);
+            }
+            catch (Exception e)
+            {
+                // The row is already saved. A listener must never break the logging.
+                Debug.LogException(e, this);
+            }
         }
 
         /// <summary>Routes a category to the right file.</summary>
@@ -711,6 +810,7 @@ namespace CognitiveVR.Data
             Directory.CreateDirectory(dir);
 
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", Inv);
+            RunName = $"{participantId}_{stamp}";
             _csvPath = Path.Combine(dir, $"{participantId}_{stamp}_events.csv");
             _gazeCsvPath = Path.Combine(dir, $"{participantId}_{stamp}_gaze.csv");
             _summaryPath = Path.Combine(dir, $"{participantId}_{stamp}_summary.json");
@@ -757,6 +857,15 @@ namespace CognitiveVR.Data
             Log("tracking", "pose", "head", null, sb.ToString());
         }
 
+        /// <summary>
+        /// Saves the summary as it stands now (endReason "in_progress"), so the phone
+        /// page has one even if the headset goes to sleep before the run ends.
+        /// </summary>
+        public void SaveSummarySoFar()
+        {
+            if (!_finalized) WriteSummary();
+        }
+
         private void WriteSummary()
         {
             if (string.IsNullOrEmpty(_summaryPath)) return;
@@ -792,8 +901,12 @@ namespace CognitiveVR.Data
                     ?? (keyTaskBridge != null ? keyTaskBridge.BuildSummary() : new CognitiveVR.Tasks.KeyTaskBridge.KeyTaskSummary()),
                 phoneMessages = _finalPhoneMessagesSummary
                     ?? (_phoneBridge != null ? _phoneBridge.BuildSummary() : new CognitiveVR.Phone.PhoneSessionEventBridge.PhoneMessagesSummary()),
-                exit = _exitSummary ?? new ExitSummary()
+                exit = _exitSummary ?? new ExitSummary(),
+                bagTask = _bagTask
             };
+
+            _bagTask.neededItems = new List<string>(_bagTaskItems ?? new List<string>());
+            _bagTask.missingAtEnd = MissingBagItems(summary.finalBackpackContents);
 
             foreach (KeyValuePair<string, ItemSummary> pair in _itemStats)
             {
@@ -807,7 +920,12 @@ namespace CognitiveVR.Data
 
             try
             {
-                File.WriteAllText(_summaryPath, JsonUtility.ToJson(summary, true), new UTF8Encoding(true));
+                // Written beside the real file and then swapped in, so the phone page
+                // never downloads half a summary.
+                string temp = _summaryPath + ".tmp";
+                File.WriteAllText(temp, JsonUtility.ToJson(summary, true), new UTF8Encoding(true));
+                if (File.Exists(_summaryPath)) File.Delete(_summaryPath);
+                File.Move(temp, _summaryPath);
             }
             catch (Exception e)
             {
@@ -959,7 +1077,24 @@ namespace CognitiveVR.Data
                 new CognitiveVR.Phone.PhoneSessionEventBridge.PhoneMessagesSummary();
             /// <summary>How the participant left the house and whether they took the bag.</summary>
             public ExitSummary exit = new ExitSummary();
+            /// <summary>Whether every needed item was packed, and when.</summary>
+            public BagTaskSummary bagTask = new BagTaskSummary();
             public List<ItemSummary> items = new List<ItemSummary>();
+        }
+
+        [Serializable]
+        public class BagTaskSummary
+        {
+            /// <summary>Every needed item was in the bag at the same moment, at least once.</summary>
+            public bool completed;
+            /// <summary>t_logger_s of that moment. -1 = never.</summary>
+            public float completedAt = -1f;
+            /// <summary>t_session_s of that moment. -1 = never.</summary>
+            public float completedAtSession = -1f;
+            /// <summary>Items tagged Bag Collection Measurement on their ItemUsageTracker.</summary>
+            public List<string> neededItems = new List<string>();
+            /// <summary>Needed items not in the bag at the end. Can be non-empty after completion if something was taken out.</summary>
+            public List<string> missingAtEnd = new List<string>();
         }
 
         [Serializable]
@@ -967,7 +1102,7 @@ namespace CognitiveVR.Data
         {
             /// <summary>"exit_player", "manual", "simulation_timeout" or "" (never reached the exit logic).</summary>
             public string how = "";
-            /// <summary>Backpack within SessionEndTrigger.backpackCarryRadius of the head at the exit.</summary>
+            /// <summary>Backpack held in a hand, or within SessionEndTrigger.backpackCarryRadius of the head, at the exit.</summary>
             public bool backpackTaken;
             public float backpackDistanceMeters = -1f;
             public int itemsInBackpack;

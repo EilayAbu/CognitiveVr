@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using Oculus.Interaction;
 using UnityEngine;
 
 namespace CognitiveVR.Interaction
@@ -23,12 +22,14 @@ namespace CognitiveVR.Interaction
     ///
     /// If a <see cref="ChairNudge"/> is assigned, after a further
     /// <see cref="_nudgeDelaySeconds"/> it wiggles the chair every
-    /// <see cref="_nudgeRepeatSeconds"/> until the hints are stopped.
+    /// <see cref="_nudgeRepeatSeconds"/> until the hints are stopped. The target
+    /// keeps glowing for the whole wiggle and slide, wherever the player looks.
     ///
-    /// When any hinted object is grabbed (Oculus.Interaction <see cref="Grabbable"/>
-    /// raises a <see cref="PointerEventType.Select"/>), or <see cref="StopHints"/>
-    /// is called (e.g. the task was solved), every glow is disabled, the wiggle
-    /// stops and this relay turns itself off.
+    /// Picking up a hinted object does not stop anything: the umbrella is also
+    /// packed in the bag and the mop also cleans the puddle. The owner of the task
+    /// calls <see cref="StopHints"/> once the player really uses one of them for A
+    /// (see KeyTaskBridge). That turns every glow off and stops the wiggle. Only
+    /// the first look at A is still reported after that, as data.
     /// </summary>
     [DisallowMultipleComponent]
     public class DelayedGazeGlow : MonoBehaviour
@@ -38,9 +39,6 @@ namespace CognitiveVR.Interaction
         {
             [Tooltip("GazeGlow on the hinted object. Disabled on Awake, enabled together with the main target.")]
             public GazeGlow glow;
-
-            [Tooltip("Optional: Grabbable on the hinted object. If empty, auto-discovered on the glow's GameObject (children first, then parents).")]
-            public Grabbable grabbable;
         }
 
         [Header("Detection (Trigger - object A)")]
@@ -74,11 +72,8 @@ namespace CognitiveVR.Interaction
         [Tooltip("GazeGlow on object B. It will be disabled on Awake and enabled after the delay elapses.")]
         [SerializeField] private GazeGlow _targetGazeGlow;
 
-        [Tooltip("Optional: Grabbable on B. If empty, auto-discovered via GetComponentInChildren on the target GazeGlow's GameObject.")]
-        [SerializeField] private Grabbable _targetGrabbable;
-
         [Header("Extra hint targets")]
-        [Tooltip("Other objects that glow at the same moment as B (e.g. the umbrella). Grabbing any of them also stops the hints.")]
+        [Tooltip("Other objects that glow at the same moment as B (e.g. the umbrella). Picking one up does not stop the hints.")]
         [SerializeField] private List<HintTarget> _extraTargets = new List<HintTarget>();
 
         [Header("Nudge (after the glow)")]
@@ -101,15 +96,22 @@ namespace CognitiveVR.Interaction
         public event Action<float> TriggerGazeRegistered;
         /// <summary>The delay elapsed and every hint glow was turned on.</summary>
         public event Action HintGlowsEnabled;
+        /// <summary>
+        /// A hinted object's outline became visible for the first time. Args: object
+        /// name, head-to-object angle (degrees), distance (m), and whether it was
+        /// lit by the slide (true) or by the player facing it (false).
+        /// </summary>
+        public event Action<string, float, float, bool> GlowFirstShown;
         /// <summary>The chair was wiggled. Arg = wiggle count so far.</summary>
         public event Action<int> ChairNudged;
-        /// <summary>The hints were stopped. Arg = reason ("grabbed:&lt;name&gt;", "solved", ...).</summary>
+        /// <summary>The hints were stopped. Arg = reason ("tool_at_key:&lt;tool&gt;", "ladder_in_place", "solved").</summary>
         public event Action<string> HintsStopped;
         /// <summary>A scheduled chair wiggle did not happen (Nudge() returned false, e.g. chair held/moving). Arg = wiggles so far.</summary>
         public event Action<int> ChairNudgeSkipped;
 
-        private readonly List<(Grabbable grabbable, Action<PointerEvent> handler)> _subscriptions =
-            new List<(Grabbable, Action<PointerEvent>)>();
+        private readonly HashSet<GazeGlow> _shownGlows = new HashSet<GazeGlow>();
+        private readonly List<(GazeGlow glow, Action<float, float> handler)> _glowSubscriptions =
+            new List<(GazeGlow, Action<float, float>)>();
 
         private Transform _cachedHead;
         private float _continuousGazeTime;
@@ -135,6 +137,8 @@ namespace CognitiveVR.Interaction
         public string CountdownSource => _countdownSource;
         public bool IsTargetEnabled => _targetGazeGlow != null && _targetGazeGlow.enabled;
         public bool AreGlowsEnabled => _glowsEnabled;
+        /// <summary>True once <see cref="StopHints"/> was called. They never start again.</summary>
+        public bool IsStopped => _stopped;
 
         /// <summary>The nudge driven by this relay, or null.</summary>
         public ChairNudge Nudger => _nudge;
@@ -153,24 +157,12 @@ namespace CognitiveVR.Interaction
                 _targetGazeGlow.enabled = false;
             }
 
-            if (_targetGrabbable == null && _targetGazeGlow != null)
-            {
-                _targetGrabbable = _targetGazeGlow.GetComponentInChildren<Grabbable>();
-            }
-
             foreach (HintTarget target in _extraTargets)
             {
                 if (target == null || target.glow == null)
                     continue;
 
                 target.glow.enabled = false;
-
-                if (target.grabbable == null)
-                {
-                    target.grabbable = target.glow.GetComponentInChildren<Grabbable>();
-                    if (target.grabbable == null)
-                        target.grabbable = target.glow.GetComponentInParent<Grabbable>();
-                }
             }
 
             if (_targetGazeGlow == null && _verboseLogs)
@@ -185,24 +177,26 @@ namespace CognitiveVR.Interaction
 
         private void OnEnable()
         {
-            Subscribe(_targetGrabbable);
+            SubscribeGlow(_targetGazeGlow);
 
             foreach (HintTarget target in _extraTargets)
             {
-                if (target != null)
-                    Subscribe(target.grabbable);
+                if (target == null)
+                    continue;
+
+                SubscribeGlow(target.glow);
             }
         }
 
         private void OnDisable()
         {
-            foreach (var subscription in _subscriptions)
+            foreach (var subscription in _glowSubscriptions)
             {
-                if (subscription.grabbable != null)
-                    subscription.grabbable.WhenPointerEventRaised -= subscription.handler;
+                if (subscription.glow != null)
+                    subscription.glow.HighlightTurnedOn -= subscription.handler;
             }
 
-            _subscriptions.Clear();
+            _glowSubscriptions.Clear();
         }
 
         private void OnValidate()
@@ -231,7 +225,10 @@ namespace CognitiveVR.Interaction
 
         private void Update()
         {
-            if (_stopped || _gazeRegistered)
+            if (_targetGazeGlow != null)
+                _targetGazeGlow.ForceOn = !_stopped && _nudge != null && _nudge.IsNudging;
+
+            if (_gazeRegistered)
                 return;
 
             if (!IsCountdownAllowed())
@@ -297,12 +294,15 @@ namespace CognitiveVR.Interaction
 
             Debug.Log(
                 $"[{nameof(DelayedGazeGlow)}] First look at '{(_triggerObject != null ? _triggerObject.name : "<null>")}' " +
-                $"at {_lastTriggerDistance:0.##}m. Hints in {_delaySeconds:0.##}s.",
+                $"at {_lastTriggerDistance:0.##}m.",
                 this);
 
             TriggerGazeRegistered?.Invoke(_lastTriggerDistance);
 
-            StartCountdown("gaze");
+            StartCountdown("gaze"); // does nothing if the hints were stopped
+
+            if (_stopped)
+                enabled = false;
         }
 
         /// <summary>
@@ -341,6 +341,9 @@ namespace CognitiveVR.Interaction
 
             if (_stopped)
                 yield break;
+
+            if (_targetGazeGlow != null)
+                _targetGazeGlow.AimAtVisibleCentre();
 
             SetGlows(true);
             _glowsEnabled = true;
@@ -383,8 +386,8 @@ namespace CognitiveVR.Interaction
         }
 
         /// <summary>
-        /// Ends the hint sequence: turns off every glow, stops the wiggle and
-        /// disables this relay. Safe to call more than once.
+        /// Ends the hint sequence for good: turns off every glow and stops the
+        /// wiggle. Safe to call more than once.
         /// </summary>
         public void StopHints(string reason)
         {
@@ -400,6 +403,8 @@ namespace CognitiveVR.Interaction
             }
 
             SetGlows(false);
+            if (_targetGazeGlow != null)
+                _targetGazeGlow.ForceOn = false;
 
             if (_nudge != null)
             {
@@ -413,7 +418,9 @@ namespace CognitiveVR.Interaction
 
             HintsStopped?.Invoke(reason);
 
-            enabled = false;
+            // Until then it keeps watching for the first look at A.
+            if (_gazeRegistered)
+                enabled = false;
         }
 
         private void SetGlows(bool on)
@@ -428,28 +435,18 @@ namespace CognitiveVR.Interaction
             }
         }
 
-        private void Subscribe(Grabbable grabbable)
+        private void SubscribeGlow(GazeGlow glow)
         {
-            if (grabbable == null)
+            if (glow == null)
                 return;
 
-            foreach (var subscription in _subscriptions)
+            Action<float, float> handler = (angle, distance) =>
             {
-                if (subscription.grabbable == grabbable)
-                    return;
-            }
-
-            Action<PointerEvent> handler = pointerEvent => HandleTargetPointerEvent(pointerEvent, grabbable);
-            grabbable.WhenPointerEventRaised += handler;
-            _subscriptions.Add((grabbable, handler));
-        }
-
-        private void HandleTargetPointerEvent(PointerEvent pointerEvent, Grabbable grabbable)
-        {
-            if (pointerEvent.Type != PointerEventType.Select)
-                return;
-
-            StopHints($"grabbed:{(grabbable != null ? grabbable.name : "<null>")}");
+                if (_shownGlows.Add(glow))
+                    GlowFirstShown?.Invoke(glow.name, angle, distance, glow.ForceOn);
+            };
+            glow.HighlightTurnedOn += handler;
+            _glowSubscriptions.Add((glow, handler));
         }
 
         private Transform ResolveHead()

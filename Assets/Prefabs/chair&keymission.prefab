@@ -1163,7 +1163,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1930232080957122054}
   m_Layer: 0
-  m_Name: chair
+  m_Name: ladder
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0

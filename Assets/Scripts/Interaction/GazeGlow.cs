@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace CognitiveVR.Interaction
@@ -39,8 +40,19 @@ namespace CognitiveVR.Interaction
 
         private Transform _cachedHead;
         private bool _isHighlighted;
+        private bool _aimAtVisibleCentre;
+        private Vector3 _localCentre;
 
         public bool IsHighlighted => _isHighlighted;
+
+        /// <summary>While true the highlight stays on wherever the player looks.</summary>
+        public bool ForceOn { get; set; }
+
+        /// <summary>
+        /// The highlight just turned on. Args: angle (degrees) between the head's
+        /// forward and the aim point, and the distance (m) to it.
+        /// </summary>
+        public event Action<float, float> HighlightTurnedOn;
 
         private void Awake()
         {
@@ -59,6 +71,36 @@ namespace CognitiveVR.Interaction
             }
 
             ResolveHead();
+        }
+
+        /// <summary>
+        /// Aims the gaze test at the middle of the visible meshes instead of the
+        /// pivot, which for the ladder is on the floor. Ignored when a Gaze Point
+        /// is assigned; keeps the pivot when nothing is visible.
+        /// </summary>
+        public void AimAtVisibleCentre()
+        {
+            bool found = false;
+            Bounds bounds = default;
+            foreach (Renderer part in GetComponentsInChildren<Renderer>())
+            {
+                if (!part.enabled) continue;
+                if (found) bounds.Encapsulate(part.bounds);
+                else bounds = part.bounds;
+                found = true;
+            }
+
+            _aimAtVisibleCentre = found;
+            if (found) _localCentre = transform.InverseTransformPoint(bounds.center);
+        }
+
+        private Vector3 AimPoint
+        {
+            get
+            {
+                if (_gazePoint != null) return _gazePoint.position;
+                return _aimAtVisibleCentre ? transform.TransformPoint(_localCentre) : transform.position;
+            }
         }
 
         private void OnDisable()
@@ -87,9 +129,16 @@ namespace CognitiveVR.Interaction
 
             Vector3 camPos = head.position;
             Vector3 camFwd = head.forward;
-            Vector3 toObject = (_gazePoint != null ? _gazePoint.position : transform.position) - camPos;
+            Vector3 toObject = AimPoint - camPos;
 
             float sqr = toObject.sqrMagnitude;
+
+            if (ForceOn)
+            {
+                SetState(true, Vector3.Angle(camFwd, toObject), Mathf.Sqrt(sqr));
+                return;
+            }
+
             if (sqr < 1e-6f)
             {
                 SetState(false);
@@ -107,7 +156,7 @@ namespace CognitiveVR.Interaction
             if (!_isHighlighted)
             {
                 if (angle <= _enterAngleDegrees)
-                    SetState(true);
+                    SetState(true, angle, Mathf.Sqrt(sqr));
             }
             else
             {
@@ -116,7 +165,7 @@ namespace CognitiveVR.Interaction
             }
         }
 
-        private void SetState(bool highlighted)
+        private void SetState(bool highlighted, float angle = 0f, float distance = 0f)
         {
             if (_isHighlighted == highlighted)
                 return;
@@ -128,6 +177,8 @@ namespace CognitiveVR.Interaction
             {
                 Debug.Log($"[{nameof(GazeGlow)}] {name} -> {(highlighted ? "ON" : "OFF")}", this);
             }
+
+            if (highlighted) HighlightTurnedOn?.Invoke(angle, distance);
         }
 
         private void ApplyHighlightState()

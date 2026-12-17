@@ -49,6 +49,9 @@ namespace CognitiveVR.Tasks
         /// <summary>True while a chair is currently tracked inside this zone.</summary>
         public bool IsTrackingChair => _chair != null;
 
+        /// <summary>True while the chair stands snapped in place (until it is grabbed again).</summary>
+        public bool IsChairInPlace => _isFrozen;
+
         private void Reset()
         {
             Collider col = GetComponent<Collider>();

@@ -23,6 +23,11 @@ namespace CognitiveVR.Core
         [Tooltip("Extra margin (meters) around the volume colliders. A point within this distance of a collider already counts as out of bounds.")]
         [SerializeField] private float padding = 0f;
 
+        [Tooltip("Smallest padding ever used (meters). Catches items that stop inside the wall, just before the volume begins.")]
+        [SerializeField, Min(0f)] private float wallMargin = 0.1f;
+
+        private float Padding => Mathf.Max(padding, wallMargin);
+
         [Header("Floor")]
         [Tooltip("Also treat anything that falls below a world Y height as out of bounds.")]
         [SerializeField] private bool enableFloorCheck = true;
@@ -80,7 +85,7 @@ namespace CognitiveVR.Core
             }
 
             bool anyUsableCollider = false;
-            float paddingSqr = padding * padding;
+            float paddingSqr = Padding * Padding;
 
             foreach (Collider col in _colliders)
             {
@@ -106,7 +111,7 @@ namespace CognitiveVR.Core
                     // Concave mesh colliders do not support ClosestPoint, so fall
                     // back to their world axis-aligned bounds.
                     Bounds bounds = col.bounds;
-                    bounds.Expand(padding * 2f);
+                    bounds.Expand(Padding * 2f);
                     if (bounds.Contains(worldPoint))
                     {
                         return true;
@@ -143,7 +148,7 @@ namespace CognitiveVR.Core
 
         private float SafeLocalPadding(float scaleComponent)
         {
-            return Mathf.Abs(scaleComponent) > Mathf.Epsilon ? padding / Mathf.Abs(scaleComponent) : 0f;
+            return Mathf.Abs(scaleComponent) > Mathf.Epsilon ? Padding / Mathf.Abs(scaleComponent) : 0f;
         }
 
         /// <summary>

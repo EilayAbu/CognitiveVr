@@ -5,6 +5,7 @@ using UnityEngine.Events;
 using CognitiveVR.Core;
 using CognitiveVR.Data;
 using CognitiveVR.Interaction;
+using Oculus.Interaction;
 
 namespace CognitiveVR.Tasks
 {
@@ -29,8 +30,8 @@ namespace CognitiveVR.Tasks
     ///                            details: visit|time_in_zone_s
     ///  - Real exit: head gets Real Exit Distance past the door plane:
     ///      exit_complete         value = items in the backpack
-    ///                            details: backpack_taken=0|1 (bag within Backpack Carry Radius
-    ///                            of the head) | backpack_dist_m | items | item_list (a;b;c) |
+    ///                            details: backpack_taken=0|1 (bag held in a hand, or within
+    ///                            Backpack Carry Radius of the head) | backpack_dist_m | items | item_list (a;b;c) |
     ///                            pre_zone_visits | pre_zone_returns | time_in_pre_zone_s
     ///    then FinalizeSession("exit_player") and onSessionComplete (end audio +
     ///    "well done" screen), always - whatever is in the bag.
@@ -44,11 +45,11 @@ namespace CognitiveVR.Tasks
         public enum OutwardDirection { Auto, AlongPositiveAxis, AlongNegativeAxis }
 
         [Header("Backpack (logged only - never blocks the exit)")]
-        [Tooltip("The backpack. Used to decide backpack_taken (distance to the head).")]
+        [Tooltip("The backpack. Used to decide backpack_taken (held in a hand, or close to the head).")]
         [SerializeField] private Transform backpackObject;
         [Tooltip("The inventory zone whose contents are counted. Auto-found if left empty.")]
         [SerializeField] private BackpackInventoryZone backpack;
-        [Tooltip("The bag counts as taken if it is within this many meters of the head when the player leaves.")]
+        [Tooltip("A bag that is not held still counts as taken if it is within this many meters of the head when the player leaves.")]
         [SerializeField] private float backpackCarryRadius = 1.5f;
 
         [Header("Player")]
@@ -69,6 +70,9 @@ namespace CognitiveVR.Tasks
         [Tooltip("Fire only once per session. Turn off if you reset and re-run in the same scene.")]
         [SerializeField] private bool oneShot = true;
 
+        [Tooltip("Silence the scenario (phone, door, neighbor, window, narration, ambience) once the session is over. Only sound is affected; everything else keeps running. The ending voice still plays.")]
+        [SerializeField] private bool silenceScenarioOnEnd = true;
+
         [Header("Events")]
         [Tooltip("Fired when the exit succeeds and logging is finalized. Hook your popup message here.")]
         public UnityEvent onSessionComplete;
@@ -82,7 +86,10 @@ namespace CognitiveVR.Tasks
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private static ExperimentDataManager Manager => ExperimentDataManager.Instance;
 
+        private readonly List<AudioSource> _silenced = new List<AudioSource>();
+
         private BoxCollider _box;
+        private Grabbable _backpackGrabbable;
         private SessionTimer _sessionTimer;
         private float _outSign;          // +1 / -1 along _normal; 0 = not resolved yet
         private float _preZoneEnteredAt = -1f;
@@ -100,6 +107,10 @@ namespace CognitiveVR.Tasks
 
             if (backpack == null)
                 backpack = FindFirstObjectByType<BackpackInventoryZone>();
+
+            // The bag's own Grabbable, not one from its children: each slot has its own.
+            if (backpackObject != null)
+                _backpackGrabbable = backpackObject.GetComponent<Grabbable>();
 
             if (playerHead == null && GazeObjectTracker.Instance != null)
                 playerHead = GazeObjectTracker.Instance.HeadTransform;
@@ -198,7 +209,7 @@ namespace CognitiveVR.Tasks
             RegisterExitSummary("exit_player");
             Manager?.FinalizeSession("exit_player");
 
-            onSessionComplete?.Invoke();
+            FinishSession();
         }
 
         /// <summary>Manual finalize, e.g. from an experimenter button.</summary>
@@ -211,7 +222,7 @@ namespace CognitiveVR.Tasks
                 $"reason=manual|{BackpackDetails(includeList: true)}");
             RegisterExitSummary("manual");
             Manager?.FinalizeSession("manual");
-            onSessionComplete?.Invoke();
+            FinishSession();
         }
 
         /// <summary>
@@ -230,12 +241,16 @@ namespace CognitiveVR.Tasks
                 $"|pre_zone_visits={_preZoneVisits}|pre_zone_returns={_preZoneReturns}");
             RegisterExitSummary("simulation_timeout");
             Manager?.FinalizeSession("simulation_timeout"); // no-op if already finalized
-            onSessionComplete?.Invoke();
+            FinishSession();
         }
 
         /// <summary>Allows the trigger to fire again after a ResetPuddle-style restart.</summary>
         public void ResetTrigger()
         {
+            foreach (AudioSource source in _silenced)
+                if (source != null) source.mute = false;
+            _silenced.Clear();
+
             _hasFired = false;
             _inPreZone = false;
             _preZoneVisits = 0;
@@ -248,12 +263,41 @@ namespace CognitiveVR.Tasks
         // Helpers
         // ------------------------------------------------------------------ //
 
+        /// <summary>Silences the scenario, then plays the ending.</summary>
+        private void FinishSession()
+        {
+            if (silenceScenarioOnEnd) SilenceScenario();
+            onSessionComplete?.Invoke();
+        }
+
+        /// <summary>
+        /// Mutes every AudioSource in the scene except the ending's own: the ones on
+        /// this object and any that onSessionComplete plays. Muted rather than
+        /// stopped, so a ring or knock that comes later is silent too.
+        /// </summary>
+        private void SilenceScenario()
+        {
+            var keep = new HashSet<AudioSource>(GetComponentsInChildren<AudioSource>(true));
+            for (int i = 0; i < onSessionComplete.GetPersistentEventCount(); i++)
+            {
+                if (onSessionComplete.GetPersistentTarget(i) is AudioSource ending) keep.Add(ending);
+            }
+
+            foreach (AudioSource source in FindObjectsByType<AudioSource>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (source.mute || keep.Contains(source)) continue;
+                source.mute = true;
+                _silenced.Add(source);
+            }
+        }
+
         private bool BackpackTaken(out float distance)
         {
             distance = -1f;
-            if (backpackObject == null || playerHead == null) return false;
+            bool held = _backpackGrabbable != null && _backpackGrabbable.SelectingPointsCount > 0;
+            if (backpackObject == null || playerHead == null) return held;
             distance = Vector3.Distance(backpackObject.position, playerHead.position);
-            return distance <= backpackCarryRadius;
+            return held || distance <= backpackCarryRadius;
         }
 
         private string BackpackDetails(bool includeList)

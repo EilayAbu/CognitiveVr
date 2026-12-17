@@ -67,7 +67,7 @@ namespace CognitiveVR.Tasks
         [Header("Toast Presence Events")]
         [Tooltip("Fired every time the toast is placed inside the toaster")]
         [SerializeField] private UnityEvent _onToastInserted;
-        [Tooltip("Fired every time the toast is taken out of the toaster (temporary removal - does not finalize the task)")]
+        [Tooltip("Turns the smoke effects off. Fired every time the toast is taken out of the toaster (temporary removal - does not finalize the task), and when the power is switched off with the toast inside.")]
         [SerializeField] private UnityEvent _onToastRemoved;
 
         [Header("Runtime (Read Only)")]
@@ -159,8 +159,9 @@ namespace CognitiveVR.Tasks
 
         /// <summary>
         /// Called when the toast is placed inside the toaster. Resumes cooking
-        /// (if already in progress) and re-fires whichever stage event currently
-        /// applies, so bound objects reflect the toast's current condition.
+        /// (if already in progress) and, if the power is on, re-fires whichever
+        /// stage event currently applies, so bound objects reflect the toast's
+        /// current condition. With the power off there is no smoke.
         /// </summary>
         public void NotifyToastEntered(GameObject toast)
         {
@@ -168,7 +169,8 @@ namespace CognitiveVR.Tasks
             _toastObject = toast;
 
             _onToastInserted?.Invoke();
-            RefireCurrentStageEvent();
+            if (_isPoweredOn)
+                RefireCurrentStageEvent();
         }
 
         /// <summary>
@@ -239,7 +241,7 @@ namespace CognitiveVR.Tasks
         /// (with a boolean argument) for separate on/off buttons. Turning power off while
         /// cooking just pauses progress (like removing the toast) - the current state and
         /// _cookingElapsed are preserved and cooking resumes right where it left off once
-        /// power is switched back on.
+        /// power is switched back on. The smoke stops with the power and comes back with it.
         /// </summary>
         public void SetPower(bool on)
         {
@@ -250,6 +252,14 @@ namespace CognitiveVR.Tasks
 
             if (_powerIndicatorParent != null)
                 _powerIndicatorParent.SetActive(_isPoweredOn);
+
+            if (_toastInside)
+            {
+                if (_isPoweredOn)
+                    RefireCurrentStageEvent();
+                else
+                    _onToastRemoved?.Invoke();
+            }
 
             OnPowerChanged?.Invoke(_isPoweredOn);
         }
