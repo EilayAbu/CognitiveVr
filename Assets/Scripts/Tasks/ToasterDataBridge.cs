@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Oculus.Interaction;
+using Oculus.Interaction.Surfaces;
 using UnityEngine;
 using CognitiveVR.Data;
 
@@ -16,9 +17,9 @@ namespace CognitiveVR.Tasks
     ///   toaster_state  - every state transition, value = cooking elapsed.
     ///                    The Done row carries the final burn severity.
     ///   toaster_power  - power on/off
-    ///   toaster_tried_to_activate - the button was pushed part of the way and
-    ///                    let go without registering, so the power did not
-    ///                    change. value = attempt number. Only after Start.
+    ///   toaster_tried_to_activate - a fingertip touched the button and lifted
+    ///                    off without the button registering, so the power did
+    ///                    not change. value = attempt number. Only after Start.
     ///   toaster_lid    - lid opened / closed
     ///   toast_inserted - toast placed inside the toaster
     ///   toast_removed  - toast taken out (temporary removal, not finalization)
@@ -43,11 +44,8 @@ namespace CognitiveVR.Tasks
         [SerializeField] private bool trackToastPresence = true;
 
         [Header("Failed button presses")]
-        [Tooltip("Log toaster_tried_to_activate when the button is pushed partway but doesn't register.")]
+        [Tooltip("Log toaster_tried_to_activate when a fingertip touches the button but the power doesn't change.")]
         [SerializeField] private bool trackFailedPresses = true;
-
-        [Tooltip("How far down the button must be pushed to count as a try. 0.33 = a third of the way, 1 = all the way.")]
-        [SerializeField, Range(0.05f, 1f)] private float failedPressMinDepth = 0.33f;
 
         [Tooltip("The toaster's power button. Empty = found under this object.")]
         [SerializeField] private PokeInteractable button;
@@ -55,8 +53,14 @@ namespace CognitiveVR.Tasks
         [Tooltip("The moving part of that button. Empty = found under this object.")]
         [SerializeField] private PokeInteractableVisual buttonVisual;
 
-        // Below this depth the button counts as let go, which ends the press.
-        private const float ReleasedDepth = 0.1f;
+        // Metres. A touch starts within TouchMargin of the button top and ends once
+        // the finger is ReleaseMargin away, so resting on the edge is one touch.
+        private const float TouchMargin = 0.003f;
+        private const float ReleaseMargin = 0.01f;
+        // A finger first seen deeper than this came from behind, not onto the button.
+        private const float MaxDepthAtContact = 0.02f;
+        // Failed touches ending this close together are the same touch.
+        private const float SameTouchSeconds = 0.1f;
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
@@ -71,12 +75,21 @@ namespace CognitiveVR.Tasks
         private float _lastToastInAt = -1f;
         private float _cookingStartedAt = -1f;
 
-        // Current press of the power button (from first contact until let go).
+        /// <summary>One poke point of the rig and its current touch of the button.</summary>
+        private sealed class Fingertip
+        {
+            public PokeInteractor Poke;
+            public bool Touching;
+            public bool Registered;
+            public float TouchedAt;
+            public float LowestHeight;
+            public float LastHeight = float.MaxValue;
+        }
+
+        private readonly List<Fingertip> _fingertips = new List<Fingertip>();
+        private float _nextFingertipSearchAt;
         private float _buttonTravel;       // metres from resting to fully pressed, 0 = not measured
-        private bool _pressing;
-        private bool _pressRegistered;
-        private float _pressMaxDepth;
-        private float _pressStartedAt;
+        private float _lastFailedPressTime = -1f;
 
         private readonly ToasterTaskSummary _summary = new ToasterTaskSummary();
 
@@ -115,12 +128,12 @@ namespace CognitiveVR.Tasks
         {
             _toaster.OnStateChanged -= HandleStateChanged;
             _toaster.OnPowerChanged -= HandlePowerChanged;
-            _pressing = false;
+            foreach (Fingertip finger in _fingertips) finger.Touching = false;
         }
 
         private void Update()
         {
-            TrackButtonPress();
+            TrackButtonTouches();
 
             bool lidOpen = _toaster.IsLidOpen();
             bool toastInside = _toaster.ToastInside;
@@ -307,51 +320,90 @@ namespace CognitiveVR.Tasks
         }
 
         /// <summary>
-        /// Follows the button's visible movement. One press runs from the moment it
-        /// moves until it is let go; a press that went deep enough but never
-        /// registered is logged as a failed try. A hand that only comes near the
-        /// button doesn't move it, so it doesn't count.
+        /// Follows every fingertip against the top of the button. One touch runs
+        /// from contact until the finger lifts off again. A touch during which the
+        /// button registered (the power changed) is a real press; any other touch is
+        /// logged as a failed try. Uses the fingertip and not the button's movement,
+        /// because the button stays still for a finger it doesn't accept.
         /// </summary>
-        private void TrackButtonPress()
+        private void TrackButtonTouches()
         {
-            if (_buttonTravel <= 0f || button == null || buttonVisual == null) return;
+            if (_buttonTravel <= 0f || button == null) return;
 
-            float depth = 1f - Mathf.Clamp01(DistanceToPressSurface() / _buttonTravel);
+            RefreshFingertips();
+
             bool registered = button.State == InteractableState.Select;
 
-            if (depth > ReleasedDepth || registered)
+            foreach (Fingertip finger in _fingertips)
             {
-                if (!_pressing)
+                if (finger.Poke == null) continue;
+
+                if (!finger.Poke.isActiveAndEnabled)
                 {
-                    _pressing = true;
-                    _pressRegistered = false;
-                    _pressMaxDepth = 0f;
-                    _pressStartedAt = Time.time;
+                    finger.Touching = false;
+                    finger.LastHeight = float.MaxValue;
+                    continue;
                 }
 
-                _pressRegistered |= registered;
-                _pressMaxDepth = Mathf.Max(_pressMaxDepth, depth);
-                return;
+                Vector3 tip = finger.Poke.Origin;
+                float height = SurfaceUtils.ComputeDistanceAbove(button.SurfacePatch, tip, finger.Poke.Radius);
+                float side = SurfaceUtils.ComputeTangentDistance(button.SurfacePatch, tip, finger.Poke.Radius);
+                float lastHeight = finger.LastHeight;
+                finger.LastHeight = height;
+
+                if (!finger.Touching)
+                {
+                    float top = _buttonTravel + TouchMargin;
+
+                    // A quick jab can pass the button top between two frames.
+                    bool atButton = side <= TouchMargin && height <= top &&
+                                    (height >= -MaxDepthAtContact || (lastHeight > top && lastHeight < float.MaxValue));
+                    if (!atButton) continue;
+
+                    finger.Touching = true;
+                    finger.Registered = false;
+                    finger.LowestHeight = height;
+                    finger.TouchedAt = Time.time;
+                }
+
+                finger.Registered |= registered;
+                finger.LowestHeight = Mathf.Min(finger.LowestHeight, height);
+
+                if (height <= _buttonTravel + ReleaseMargin && side <= ReleaseMargin) continue;
+
+                finger.Touching = false;
+                if (!finger.Registered) LogFailedPress(finger);
             }
-
-            if (!_pressing) return;
-            _pressing = false;
-
-            if (!_pressRegistered && _pressMaxDepth >= failedPressMinDepth)
-                LogFailedPress();
         }
 
-        private void LogFailedPress()
+        /// <summary>Finds the rig's fingertips, again if the rig was replaced. At most once a second.</summary>
+        private void RefreshFingertips()
+        {
+            bool missing = _fingertips.Count == 0 || _fingertips.Exists(f => f.Poke == null);
+            if (!missing || Time.time < _nextFingertipSearchAt) return;
+
+            _nextFingertipSearchAt = Time.time + 1f;
+            _fingertips.Clear();
+            foreach (PokeInteractor poke in FindObjectsByType<PokeInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                _fingertips.Add(new Fingertip { Poke = poke });
+        }
+
+        private void LogFailedPress(Fingertip finger)
         {
             // Nothing counts before Start is pressed.
-            if (Manager == null || !Manager.HasSessionStarted) return;
+            if (Manager == null || !Manager.HasSessionStarted || Manager.IsLoggingClosed) return;
+
+            // One hand can carry two poke points (hand and controller). Same touch.
+            if (Time.time - _lastFailedPressTime < SameTouchSeconds) return;
+            _lastFailedPressTime = Time.time;
 
             _summary.failedPressCount++;
             if (_summary.firstFailedPressAt < 0f) _summary.firstFailedPressAt = LoggerNow();
 
+            float depth = 1f - Mathf.Clamp01(finger.LowestHeight / _buttonTravel);
             string details = $"attempt={_summary.failedPressCount}" +
-                             $"|press_depth_pct={(_pressMaxDepth * 100f).ToString("F0", Inv)}" +
-                             $"|press_s={(Time.time - _pressStartedAt).ToString("F2", Inv)}" +
+                             $"|press_depth_pct={(depth * 100f).ToString("F0", Inv)}" +
+                             $"|press_s={(Time.time - finger.TouchedAt).ToString("F2", Inv)}" +
                              $"|power_on={(_toaster.IsPoweredOn ? 1 : 0)}" +
                              $"|toast_inside={(_toaster.ToastInside ? 1 : 0)}|state={_toaster.State}";
 
@@ -421,7 +473,7 @@ namespace CognitiveVR.Tasks
             public int toastRemoveCount;
             public int checkCount;
             public int powerToggleCount;
-            /// <summary>Times the button was pushed partway but didn't register.</summary>
+            /// <summary>Times a fingertip touched the button without the power changing.</summary>
             public int failedPressCount;
 
             // Key timestamps (t_logger_s clock, same as the CSV). -1 = never.

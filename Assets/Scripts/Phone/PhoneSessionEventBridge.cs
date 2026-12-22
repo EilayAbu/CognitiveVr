@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using CognitiveVR.Core;
 using CognitiveVR.Data;
@@ -27,6 +28,8 @@ namespace CognitiveVR.Phone
     ///                           arrived and was never opened, so a message the
     ///                           participant ignored is explicit in the data.
     ///   phone_msg_read        - the message counted as read (see "Read" below).
+    ///   bag_at_plan_change    - what is in the bag when the plan-change SMS
+    ///                           arrives, and what is left to do (object Bag).
     ///
     /// "Read": with a <see cref="PhoneGazeOverride"/> the phone must be within
     /// its angle and distance of the head (method=head_angle); without one, the
@@ -66,6 +69,12 @@ namespace CognitiveVR.Phone
         [Tooltip("Backpack item name of the umbrella (InventoryItemMetaBridge = GameObject name).")]
         [SerializeField] private string _umbrellaItemName = "umbrella";
         [SerializeField] private CognitiveVR.Interaction.BackpackInventoryZone _backpack;
+
+        [Header("Bag vs. Plan-Change SMS")]
+        [Tooltip("Backpack item name of the laptop. The SMS asks to leave it at home.")]
+        [SerializeField] private string _laptopItemName = "Laptop";
+        [Tooltip("Backpack item name of the tablet. The SMS asks to bring it.")]
+        [SerializeField] private string _tabletItemName = "Tablet";
 
         [Header("Debug")]
         [SerializeField] private bool _verboseLogs = true;
@@ -175,6 +184,25 @@ namespace CognitiveVR.Phone
 
         private string ReadMethod => UseGazeOverride ? "head_angle" : "gaze_ray";
 
+        /// <summary>
+        /// The read settings for the session_start row. Looks at the Inspector
+        /// values and not at what is running, as the phone can still be inactive then.
+        /// </summary>
+        public string ReadSettings
+        {
+            get
+            {
+                PhoneGazeOverride head = _gazeOverride;
+                if (head == null) head = GetComponent<PhoneGazeOverride>();
+                if (head == null && _phone != null) head = _phone.GetComponentInChildren<PhoneGazeOverride>(true);
+
+                bool byHead = head != null && head.enabled;
+                float threshold = byHead ? head.ReadThresholdSeconds : _readThresholdSeconds;
+                return $"read_threshold_s={threshold.ToString("F2", Inv)}" +
+                       $"|read_method={(byHead ? "head_angle" : "gaze_ray")}";
+            }
+        }
+
         /// <summary>Head pitch in degrees, positive = looking down.</summary>
         private float HeadPitch
         {
@@ -269,7 +297,13 @@ namespace CognitiveVR.Phone
         // Message read-tracking
         // ------------------------------------------------------------------ //
 
-        private void HandleBossMessageArrived() => RegisterArrived(_bossTracker);
+        private void HandleBossMessageArrived()
+        {
+            bool first = !_bossTracker.Stats.arrived;
+            RegisterArrived(_bossTracker);
+            if (first) LogBagAtPlanChange();
+        }
+
         private void HandleBossMessageOpened() => RegisterOpened(_bossTracker);
         private void HandleBossMessageClosed() => RegisterClosed(_bossTracker);
         private void HandleWeatherMessageArrived() => RegisterArrived(_weatherTracker);
@@ -583,6 +617,37 @@ namespace CognitiveVR.Phone
                 $"|rain_alert_t_session_s={sessionNow.ToString("F2", Inv)}");
         }
 
+        /// <summary>
+        /// Writes task/bag_at_plan_change the moment the laptop->tablet SMS arrives:
+        /// what is in the bag, and which of the two requested actions are still left.
+        /// value = number of items in the bag.
+        /// </summary>
+        private void LogBagAtPlanChange()
+        {
+            bool tablet = IsInBackpack(_tabletItemName);
+            bool laptop = IsInBackpack(_laptopItemName);
+
+            string toDo = !tablet && laptop ? "add_tablet;remove_laptop"
+                : !tablet ? "add_tablet"
+                : laptop ? "remove_laptop"
+                : "none";
+
+            var items = new List<string>();
+            if (_backpack != null) items.AddRange(_backpack.StoredItemNames);
+
+            _messagesSummary.tabletInBagAtPlanChange = tablet ? 1 : 0;
+            _messagesSummary.laptopInBagAtPlanChange = laptop ? 1 : 0;
+            _messagesSummary.toDoAtPlanChange = toDo;
+            _messagesSummary.bagItemsAtPlanChange = items;
+
+            Manager?.Log("task", "bag_at_plan_change", "Bag", items.Count,
+                $"tablet_in_bag={(tablet ? 1 : 0)}" +
+                $"|laptop_in_bag={(laptop ? 1 : 0)}" +
+                $"|to_do={toDo}" +
+                $"|items={items.Count}" +
+                $"|item_list={(items.Count > 0 ? string.Join(";", items) : "empty")}");
+        }
+
         private void HandleBackpackItemEntered(string itemName, CognitiveVR.Interaction.BackpackSlot slot)
         {
             if (itemName != _umbrellaItemName) return;
@@ -750,6 +815,14 @@ namespace CognitiveVR.Phone
             public int umbrellaInBagBeforeRain = -1;
             /// <summary>Session seconds after the alert that the umbrella was bagged. -1 = not bagged after the alert.</summary>
             public float umbrellaBaggedAfterRainSeconds = -1f;
+
+            /// <summary>Tablet already in the bag when the plan-change SMS arrived: 1 / 0, -1 = the SMS never came.</summary>
+            public int tabletInBagAtPlanChange = -1;
+            /// <summary>Laptop in the bag when the plan-change SMS arrived: 1 / 0, -1 = the SMS never came.</summary>
+            public int laptopInBagAtPlanChange = -1;
+            /// <summary>"add_tablet;remove_laptop" / "add_tablet" / "remove_laptop" / "none". Empty = the SMS never came.</summary>
+            public string toDoAtPlanChange = "";
+            public List<string> bagItemsAtPlanChange = new List<string>();
         }
 
         /// <summary>

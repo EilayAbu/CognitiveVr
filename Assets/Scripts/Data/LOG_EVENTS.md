@@ -15,6 +15,20 @@
 - **דלת:** מבט על `DoorFrameLeft` / `DoorFrameRight` / `DoorFrameTop` נרשם כ-`Door`, ומעבר בין הדלת למשקוף לא קוטע את המבט.
 - **הוסר:** `Puerta_alta` / `Puerta_baja` (הדלת העליונה והתחתונה של המקרר) לא נכתבות יותר לנתונים.
 
+- **שלט (חדש):** מבט על השלט שביד (`ControllerGrabLocation`) נרשם כ-`PlayerHand`, כמו מבט על היד.
+
+## תחילת הסשן (`ExperimentDataManager`)
+- **`session_start` (עודכן):** נוספו `read_threshold_s` (כמה שניות צפייה נחשבות קריאת הודעה) ו-`read_method`. הסף ניתן לשינוי ב-`PhoneGazeOverride` ← `Read Threshold Seconds`.
+
+## דלת הכניסה (`ExperimentDataManager`)
+| event | object | value | details |
+|---|---|---|---|
+| `door_opened` (חדש) | Door | מספר הפתיחה | בכל פתיחה (מעל 30°), לשכן או ליציאה · `open_number` |
+| `door_closed` (חדש) | Door | שניות שהדלת הייתה פתוחה | כשהדלת חוזרת לפחות מ-5° · `open_number` · `open_s` |
+
+- נרשם רק אחרי Start. `guide_door_opened` ממשיכה להיכתב רק בביקור השכן.
+- יציאה כשהדלת נשארה פתוחה: אין שורת `door_closed`.
+
 ## משימת התיק (`ExperimentDataManager`)
 | event | object | value | details |
 |---|---|---|---|
@@ -22,6 +36,9 @@
 | `bag_task_complete` (חדש) | BagTask | t_logger | נכתבת פעם אחת, כשכל הפריטים הנדרשים נמצאים בתיק באותו זמן · `items` · `last_item` · `t_session_s` · `needed` (`;`) |
 
 - **הפריטים הנדרשים:** כל אובייקט עם `Bag Collection Measurement` מסומן ב-`ItemUsageTracker`.
+| `bag_at_plan_change` (חדש, `PhoneSessionEventBridge`) | Bag | כמה פריטים בתיק | נכתבת פעם אחת, ברגע שהודעת שינוי התוכנית מגיעה · `tablet_in_bag=0/1` · `laptop_in_bag=0/1` · `to_do` מה נשאר לעשות: `add_tablet;remove_laptop` / `add_tablet` / `remove_laptop` / `none` · `items` · `item_list` (`;`) |
+
+- **מצב התיק בהודעה ב-JSON** (`phoneMessages`): `tabletInBagAtPlanChange`, `laptopInBagAtPlanChange` (1/0, -1 = ההודעה לא הגיעה), `toDoAtPlanChange`, `bagItemsAtPlanChange`.
 - **ב-JSON** (`bagTask`): `completed`, `completedAt`, `completedAtSession`, `neededItems`, `missingAtEnd`.
 
 ## טלפון – קריאת הודעה (`PhoneSessionEventBridge`)
@@ -55,11 +72,12 @@
 | event | value | details |
 |---|---|---|
 | `toaster_power` (עודכן) | | נוסף `toast_inside=0/1` · `state` |
-| `toaster_tried_to_activate` (חדש) | מספר ניסיון | הכפתור נלחץ חלקית ושוחרר בלי להירשם, ולכן החשמל לא השתנה · `attempt` · `press_depth_pct` עומק הלחיצה המרבי · `press_s` משך הלחיצה · `power_on` (1 = הטוסטר כבר דלק) · `toast_inside` · `state`. נספר רק מעומק של 33% (`Failed Press Min Depth`) ורק אחרי Start. יד שרק עוברת ליד הכפתור לא נספרת |
-| `toast_inserted` / `toast_removed` (עודכן) | | נוסף `power_on=0/1` |
+| `toaster_tried_to_activate` (תוקן) | מספר ניסיון | קצה אצבע נגע בכפתור והתרומם, והחשמל לא השתנה · `attempt` · `press_depth_pct` כמה עמוק הגיעה האצבע · `press_s` משך הנגיעה · `power_on` (1 = הטוסטר כבר דלק) · `toast_inside` · `state`. כל נגיעה נפרדת נספרת, גם הקשה מהירה; האצבע צריכה להתרחק כ-1 ס"מ בין נגיעה לנגיעה. רק אחרי Start. לחיצה שהחליפה את החשמל לא נספרת כאן (יש לה שורת `toaster_power`) |
+| `toast_inserted` / `toast_removed` (תוקן) | | נוסף `power_on=0/1`. הטוסט נחשב בחוץ רק אחרי 0.2 שנ' רצופות מחוץ לטוסטר, ולכן `toast_removed` ו-`toaster_done` נכתבות 0.2 שנ' אחרי היציאה. רעידה בקצה לא נספרת כהוצאה והכנסה; החזרה אמיתית כן |
 | `toaster_cooking_started` | | `order=power_first` (הטוסטר דלק ריק לפני שהטוסט נכנס) / `toast_first` · `empty_run_s` כמה זמן דלק ריק · `since_power_on_s` · `since_toast_in_s` |
 | `toaster_state` במעבר ל-Ready (עודכן) | | נוסף `cook_s` (צריך להיות ≈60 = Cook Time) · `wall_s` (ההפרש = זמן שהבישול הושהה) |
 
+- **`failedPressCount` בריצות קודמות:** נשאר 0 גם כשהיו נגיעות, כי נספרה תנועת הכפתור, והכפתור לא זז כשהוא לא מקבל את האצבע.
 - **טוסט שהוחזר לטוסטר אחרי `toaster_done` (חדש ב-JSON):** `burnSeverity` / `totalCookSeconds` הם התוצאה בהוצאה הראשונה. `finalBurnSeverity` / `finalCookSeconds` הם מצב הטוסט בסוף (למשל `Overcooked` בהוצאה, `Burnt` בסוף). בקובץ האירועים: `toast_state` בשורת `box_sealed`.
 - **עשן (תוקן):** נכבה כשמכבים את הטוסטר, וחוזר אם מדליקים שוב כשהטוסט בפנים.
 - **`toaster_done` (תוקן):** נכתבת בפעם הראשונה שמוציאים טוסט מוכן: `severity=Perfect` (60–120 שנ'), `Overcooked` (120–180 שנ'), `Burnt` (מעל 180 שנ'). בריצות קודמות לא נכתבה שורה להוצאה במצב `Overcooked`. אם מחזירים את הטוסט אחר כך, התוצאה לא משתנה.
@@ -85,7 +103,7 @@
 | `key_reach_attempt` (עודכן) | מספר ניסיון | `obj=` מה נכנס לאזור (יד או כל אובייקט פיזיקלי: מטריה, מגב, סולם…; היה `hand=`). יד שמורמת מעל הראש מתחת לאזור (עד 25 ס"מ מהצדדים) נספרת גם · `attempt` · `in_ladder_zone`. **עמודת `initiative_measurment` = `true`** בשורה הזו (רק בה, לא בשאר שורות המפתח). ניסיונות לפני לחיצת Start לא נרשמים בכלל |
 | `key_task_solved` (נוקה) | t_logger | ראו למטה |
 
-**שינוי שמות (כיסא / שרפרף → סולם):** בקבצים מריצות קודמות השמות הישנים: `key_hint_chair_*`, `stool_visits`, `in_stool_zone`, `after_stool_zone`, `first_attempt=stool`, `method=hand`, וב-JSON `triedStool`, `stoolZoneEnterCount`, `firstStoolZoneEnterAt`, `totalStoolZoneSeconds`, `stoolStandableCount`, `chairNudgeCount`, `chairNudgeSkippedCount`, `chairInchedMeters`, `chairDistanceToSnapAfterInch`. עכשיו בכולם `ladder` / `Ladder`.
+**שינוי שמות (כיסא / שרפרף → סולם):** בקבצים מריצות קודמות השמות הישנים: `key_hint_chair_*`, `stool_visits`, `in_stool_zone`, `after_stool_zone`, `first_attempt=stool`, וב-JSON `triedStool`, `stoolZoneEnterCount`, `firstStoolZoneEnterAt`, `totalStoolZoneSeconds`, `stoolStandableCount`, `chairNudgeCount`, `chairNudgeSkippedCount`, `chairInchedMeters`, `chairDistanceToSnapAfterInch`. עכשיו בכולם `ladder` / `Ladder`.
 
 **מה עוצר את הרמזים (תוקן):** רק שימוש אמיתי כדי להגיע למפתח, אחרי Start. שורת `key_hints_stopped` עם `glows_shown=yes/no` (האם שלב הזוהר התחיל) ועם `reason=`:
 - `tool_at_key:umbrella` / `tool_at_key:mop` – המטרייה או המגב הוכנסו לאזור שליד המפתח (`KeyReachZone`).
@@ -95,7 +113,7 @@
 הרמה של הסולם, המטרייה או המגב (גם לתיק) לא עוצרת כלום. בריצות עד 17.12.2026 הרמה של כל אחד מהם ביטלה את כל הרמזים (`reason=grabbed:...`), גם לפני שהתחילו, ואחריה גם `key_first_seen` לא נכתבה.
 
 שדות `key_task_solved`:
-- **`method`:** איך נפתרה המשימה: `ladder` (המפתח נלקח ישירות ביד, דרך הסולם; היה `hand`) / `umbrella` / `mop`.
+- **`method` (תוקן):** איך נפתרה המשימה: `ladder` (המפתח נלקח ביד כשהשחקן ליד הסולם, ראו "ביקור בסולם") / `hand` (נלקח ביד בלי סולם) / `umbrella` / `mop`. בריצות מ-17.12.2026 כל לקיחה ביד נרשמה כ-`ladder`: עם `ladder_visits=0` הכוונה ל-`hand`.
 - **`solve_s`:** זמן הפתרון מתחילת הסשן (t_session).
 - **`since_first_seen_s`:** כמה זמן עבר מהמבט הראשון על המפתח ועד הפתרון.
 - **`first_attempt`:** מה ניסה קודם: `ladder` (היה `stool`) / `reach` / `umbrella` / `mop`.
@@ -142,6 +160,15 @@
 - **ב-JSON:** בלוק `exit` חדש, עם `how`, `backpackTaken`, `backpackDistanceMeters`, `itemsInBackpack`, `preZoneVisits`, `preZoneReturns`, `atSessionSeconds`.
 - **`endReason`:** `in_progress` = הסשן לא הסתיים (הסיכום נשמר באמצע, למשל כשהמשקף נרדם) / `exit_player` (היה `exit_with_backpack`) / `simulation_timeout` / `manual`.
 - **משך הלוג:** `SessionDuration` ב-MainScene שונה מ-420 ל-545. הלוג נשאר פתוח עד הסיום ב-540, ו-545 הוא רק גיבוי.
+
+## נפילת חפץ (`ItemUsageTracker`)
+| event (קטגוריה `interaction`) | value | details |
+|---|---|---|
+| `item_dropped` (תוקן) | מהירות הנפילה המרבית (מ'/ש') | `surface` · `speed_ms` · `fall_m` כמה מרכז החפץ ירד מרגע העזיבה · `since_release_s` · `drop_number` |
+
+- **מתי נספרת נפילה:** החפץ נעזב מהיד, מרכזו ירד לפחות 10 ס"מ (`Min Fall Height`) והוא נחת על הרצפה. פעם אחת לכל עזיבה.
+- חפץ גבוה שנעזב כשהוא כבר נוגע ברצפה ואז התהפך (מגב, סולם) נספר. הנחה עדינה לא נספרת.
+- אין שורה כשהחפץ מוחזק, ולכן `still_held` הוסר. בריצות קודמות יש להתעלם משורות עם `still_held=1`.
 
 ## נגיעה – hover (`ItemUsageTracker`)
 | event | object | value | details |

@@ -152,6 +152,11 @@ namespace CognitiveVR.Core
         private const string DoorFramePrefix = "DoorFrame";
         private const string DoorName = "Door";
 
+        // The grab point of a Meta controller. Same name as the tracked hand
+        // (see the Rigidbody alias in the Inspector), so both read alike.
+        private const string ControllerObjectName = "ControllerGrabLocation";
+        private const string PlayerHandName = "PlayerHand";
+
         /// <summary>Convenience access (last one enabled wins).</summary>
         public static GazeObjectTracker Instance { get; private set; }
 
@@ -996,6 +1001,8 @@ namespace CognitiveVR.Core
 
             if (resolved.StartsWith(DoorFramePrefix, StringComparison.Ordinal))
                 resolved = DoorName;
+            else if (resolved == ControllerObjectName)
+                resolved = PlayerHandName;
 
             _nameCache[target] = resolved;
             return resolved;

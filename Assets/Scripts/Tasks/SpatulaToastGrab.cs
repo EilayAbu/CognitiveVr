@@ -410,6 +410,10 @@ namespace CognitiveVR.Tasks
 
             RestoreToastGrabInteractables();
 
+            // Before placing: whoever takes the toast over must see its normal
+            // physics, not the carried (kinematic, no gravity) state.
+            RestoreRigidbody();
+
             bool placed = false;
 
             if (_lunchBox != null && _lunchBox.IsTracking(toast))
@@ -426,9 +430,6 @@ namespace CognitiveVR.Tasks
                 if (_enableDebugLogs)
                     Debug.Log($"[SpatulaToastGrab] Released toast '{toast.name}' into toaster.", toast);
             }
-
-            if (!placed)
-                RestoreRigidbody();
 
             // Block reverse attach while the tip is still overlapping this toast.
             // Cleared only after tip exit has settled for _edgeSettleDelay.

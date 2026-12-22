@@ -23,17 +23,25 @@ namespace CognitiveVR.Monitoring
     ///
     /// The address and code are shown in the headset when the app starts, until a
     /// phone connects or the time below runs out, and never once a run has started.
-    /// They are also in the Console. The code stays the same on this headset.
+    /// They are also in the Console. The code is the same on every headset and build.
+    ///
+    /// The page has a fixed name, so its address is the same on every Wi-Fi. The
+    /// address with numbers is shown too, for networks that block names. With two
+    /// headsets on one network, give each its own Page Name; otherwise only the
+    /// first one gets the name.
     /// </summary>
     public class RunMonitor : MonoBehaviour
     {
-        private const string CodePrefsKey = "RunMonitor.Code";
         private const string PageResource = "RunMonitorPage";
         // Same as Output Subfolder on ExperimentDataManager. The tutorial has no
         // manager to ask, and earlier runs must be listed there too.
         private const string LogFolder = "ExperimentLogs";
 
-        [Tooltip("First port to try. The next four are tried if it is taken.")]
+        [Tooltip("The code to type on the phone. Must be exactly 6 digits.")]
+        [SerializeField] private string accessCode = "274274";
+        [Tooltip("Name in the address: cognitivevr gives http://cognitivevr.local:8080. Letters, digits and - only. Empty = no name.")]
+        [SerializeField] private string pageName = "cognitivevr";
+        [Tooltip("The port in the address. The next four are tried only if it stays taken for 15 seconds.")]
         [SerializeField] private int port = 8080;
         [Tooltip("Seconds between status updates.")]
         [SerializeField, Min(0.25f)] private float updateInterval = 1f;
@@ -51,13 +59,20 @@ namespace CognitiveVR.Monitoring
         private readonly Dictionary<string, float> _plannedTimes = new Dictionary<string, float>();
 
         private MonitorHttpServer _server;
-        private string _code;
+        private LocalNameResponder _name;
+        private string _lastNameStatus;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private AndroidJavaObject _multicastLock;
+#endif
         private string _page;
         private string _folder;
         private float _nextUpdateAt;
         private float _nextSummaryAt;
-        private const float ServerRetrySeconds = 5f;
+        private const float ServerRetrySeconds = 1f;
+        // How long to wait for the usual port, so the address stays the same.
+        private const float MainPortWaitSeconds = 15f;
         private float _nextServerTryAt;
+        private float _waitForMainPortUntil = -1f;   // -1 = not waiting
         private string _bagNote;
 
         private SessionTimer _timer;
@@ -88,7 +103,6 @@ namespace CognitiveVR.Monitoring
             DontDestroyOnLoad(gameObject);
 
             _folder = Path.Combine(Application.persistentDataPath, LogFolder);
-            _code = LoadOrCreateCode();
 
             var page = Resources.Load<TextAsset>(PageResource);
             _page = page != null ? page.text : "Page file missing: " + PageResource;
@@ -98,6 +112,7 @@ namespace CognitiveVR.Monitoring
 
             FindSceneObjects();
             StartServer();
+            StartName();
             _panelUntil = Time.realtimeSinceStartup + addressSeconds;
         }
 
@@ -109,41 +124,94 @@ namespace CognitiveVR.Monitoring
             ExperimentDataManager.RowLogged -= HandleRow;
             _server?.Dispose();
             _server = null;
+            StopName();
         }
 
         private void OnApplicationPause(bool paused)
         {
             // The system may close the socket while the headset sleeps.
-            if (!paused && _instance == this && _server != null && !_server.IsRunning)
-                StartServer();
+            if (paused || _instance != this) return;
+            if (_server != null && !_server.IsRunning) StartServer();
+            _name?.Refresh();
         }
 
-        private static string LoadOrCreateCode()
+        // ------------------------------------------------------------------ //
+        // Fixed name
+        // ------------------------------------------------------------------ //
+
+        private void StartName()
         {
-            string code = PlayerPrefs.GetString(CodePrefsKey, "");
-            if (code.Length == 6) return code;
+            if (string.IsNullOrEmpty(pageName)) return;
+            if (!LocalNameResponder.IsValidName(pageName))
+            {
+                Debug.LogWarning($"[{nameof(RunMonitor)}] Page Name \"{pageName}\" can't be used. Letters, digits and - only.", this);
+                return;
+            }
 
-            var bytes = new byte[4];
-            using (var random = System.Security.Cryptography.RandomNumberGenerator.Create())
-                random.GetBytes(bytes);
-            code = (BitConverter.ToUInt32(bytes, 0) % 900000u + 100000u).ToString();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Without this lock Android drops the messages phones use to ask for a name.
+            try
+            {
+                using (var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                using (var activity = player.GetStatic<AndroidJavaObject>("currentActivity"))
+                using (var app = activity.Call<AndroidJavaObject>("getApplicationContext"))
+                using (var wifi = app.Call<AndroidJavaObject>("getSystemService", "wifi"))
+                {
+                    _multicastLock = wifi.Call<AndroidJavaObject>("createMulticastLock", "RunMonitor");
+                    _multicastLock.Call("setReferenceCounted", false);
+                    _multicastLock.Call("acquire");
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[{nameof(RunMonitor)}] No Wi-Fi multicast lock, the page name may not work: {e.Message}", this);
+            }
+#endif
+            _name = new LocalNameResponder(pageName);
+        }
 
-            PlayerPrefs.SetString(CodePrefsKey, code);
-            PlayerPrefs.Save();
-            return code;
+        private void StopName()
+        {
+            _name?.Dispose();
+            _name = null;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try { _multicastLock?.Call("release"); } catch (Exception) { /* Closing anyway. */ }
+            _multicastLock?.Dispose();
+            _multicastLock = null;
+#endif
+        }
+
+        /// <summary>The address with the fixed name, or null while the name isn't working.</summary>
+        private string NamedAddress() =>
+            _name != null && _name.IsActive ? $"http://{_name.Host}:{_server.Port}" : null;
+
+        private void LogNameStatus()
+        {
+            if (_name == null || !_server.IsRunning) return;
+            string status = NamedAddress() ?? (_name.Problem == null ? null : "off, " + _name.Problem);
+            if (status == null || status == _lastNameStatus) return;
+            _lastNameStatus = status;
+            Debug.Log($"[{nameof(RunMonitor)}] Phone page name: {status}", this);
         }
 
         private void StartServer()
         {
             _server?.Dispose();
-            _server = new MonitorHttpServer(_code, _page, _folder);
-            if (!_server.Start(port))
+            _server = new MonitorHttpServer(accessCode, _page, _folder);
+
+            float now = Time.realtimeSinceStartup;
+            if (_waitForMainPortUntil < 0f) _waitForMainPortUntil = now + MainPortWaitSeconds;
+            bool mainPortOnly = now < _waitForMainPortUntil;
+
+            if (!_server.Start(port, mainPortOnly ? 1 : 5))
             {
+                if (mainPortOnly) return; // Update tries again in a second.
                 Debug.LogWarning($"[{nameof(RunMonitor)}] Could not open a port from {port}. The phone page is off.", this);
                 return;
             }
+            _waitForMainPortUntil = -1f;
             PublishState();
-            Debug.Log($"[{nameof(RunMonitor)}] Phone page: {Address() ?? "no network"}  code {_code}", this);
+            Debug.Log($"[{nameof(RunMonitor)}] Phone page: {Address() ?? "no network"}  code {accessCode}", this);
         }
 
         private string Address()
@@ -178,6 +246,7 @@ namespace CognitiveVR.Monitoring
             _nextUpdateAt = Time.realtimeSinceStartup + updateInterval;
 
             KeepServerRunning();
+            LogNameStatus();
             PublishState();
             UpdatePanel();
             SaveSummaryForPhone();
@@ -360,9 +429,12 @@ namespace CognitiveVR.Monitoring
             }
 
             string address = Address();
+            string named = NamedAddress();
             _panelText.text = address == null
                 ? "Phone page\nThis headset has no Wi-Fi"
-                : $"Phone page\n<size=130%>{address}</size>\nCode <b>{_code}</b>";
+                : named == null
+                    ? $"Phone page\n<size=120%>{address}</size>\nCode <b>{accessCode}</b>"
+                    : $"Phone page\n<size=120%>{named}</size>\nor {address}\nCode <b>{accessCode}</b>";
         }
 
         private void BuildPanel(Transform head)
@@ -375,7 +447,7 @@ namespace CognitiveVR.Monitoring
 
             var rect = (RectTransform)_panel.transform;
             rect.SetParent(head, false);
-            rect.sizeDelta = new Vector2(460f, 150f);
+            rect.sizeDelta = new Vector2(560f, 190f);
             rect.localScale = Vector3.one * 0.001f;
             rect.localPosition = new Vector3(0f, 0.08f, 0.8f);
             rect.localRotation = Quaternion.identity;

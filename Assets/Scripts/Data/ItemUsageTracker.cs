@@ -36,30 +36,36 @@ namespace CognitiveVR.Data
         [SerializeField] private bool initiativeMeasurement = false;
 
         [Header("Floor Contact")]
-        [Tooltip("Log an item_dropped row when this item hits the floor.")]
+        [Tooltip("Log an item_dropped row when this item is let go and then falls to the floor.")]
         [SerializeField] private bool trackFloorContact = true;
 
         [Tooltip("Which layer(s) count as the floor. Must be set - an empty mask logs nothing.")]
         [SerializeField] private LayerMask floorLayers;
 
-        [Tooltip("Ignore further floor hits for this long, so one drop with a bounce logs once (seconds).")]
-        [SerializeField] private float floorCooldown = 1f;
+        [Tooltip("How far the item's centre must come down after it is let go to count as a drop (metres). Filters an item being put down.")]
+        [SerializeField, Min(0f)] private float minFallHeight = 0.1f;
 
-        [Tooltip("Only count floor hits after the item has been picked up at least once, so the scene settling at startup is not logged as a drop.")]
-        [SerializeField] private bool onlyAfterFirstGrab = true;
-
-        [Tooltip("Ignore gentle contacts below this impact speed (m/s). Filters an item being set down carefully.")]
-        [SerializeField] private float minImpactSpeed = 0.3f;
+        // Moving farther than this in one physics step is a reset, not a fall.
+        private const float TeleportStep = 0.5f;
+        // Landed = not coming down faster than this anymore (m/s).
+        private const float LandedSpeed = 0.1f;
 
         private readonly List<IInteractableView> _views = new List<IInteractableView>();
         private int _selectCount;
         private int _hoverCount;
         private string _itemName;
-        private bool _everGrabbed;
-        private float _lastFloorLogTime = -999f;
         private int _dropCount;
 
-        /// <summary>How many times this item has hit the floor this session.</summary>
+        private Rigidbody _body;
+        private bool _watchingFall;      // let go, and hasn't landed or been grabbed again
+        private float _releasedAt;
+        private float _releaseHeight;
+        private float _fastestFall;
+        private Vector3 _lastCenter;
+        private float _lastFloorContactAt = -999f;
+        private string _floorName = "";
+
+        /// <summary>How many times this item was dropped on the floor this session.</summary>
         public int DropCount => _dropCount;
 
         /// <summary>
@@ -111,8 +117,8 @@ namespace CognitiveVR.Data
 
                 // Collision callbacks are delivered to the Rigidbody's GameObject.
                 // If the body sits on a parent, this component never hears them.
-                Rigidbody body = GetComponent<Rigidbody>();
-                if (body == null)
+                _body = GetComponent<Rigidbody>();
+                if (_body == null)
                 {
                     Rigidbody parentBody = GetComponentInParent<Rigidbody>();
                     Debug.LogWarning($"[{nameof(ItemUsageTracker)}] '{name}': no Rigidbody on this GameObject"
@@ -136,6 +142,7 @@ namespace CognitiveVR.Data
         {
             _selectCount = 0;
             _hoverCount = 0;
+            _watchingFall = false;
 
             // Registered here rather than Awake: Unity does not guarantee this
             // runs after ExperimentDataManager.Awake (which sets Instance), but
@@ -166,7 +173,7 @@ namespace CognitiveVR.Data
                 _selectCount++;
                 if (_selectCount == 1)
                 {
-                    _everGrabbed = true;
+                    _watchingFall = false;
                     Manager?.LogSelect(_itemName);
                 }
             }
@@ -176,6 +183,7 @@ namespace CognitiveVR.Data
                 if (_selectCount == 0)
                 {
                     Manager?.LogUnselect(_itemName);
+                    StartFallWatch();
                 }
             }
 
@@ -201,35 +209,87 @@ namespace CognitiveVR.Data
             }
         }
 
-        /// <summary>
-        /// Floor contact. Unity delivers this to the GameObject carrying the
-        /// Rigidbody, which is why Awake warns when that is not this object.
-        /// Note that a held item is usually kinematic and generates no collision
-        /// events at all - what gets logged is the moment after release.
-        /// </summary>
-        private void OnCollisionEnter(Collision collision)
+        // ------------------------------------------------------------------ //
+        // Drops: let go, and then really fell to the floor
+        // ------------------------------------------------------------------ //
+
+        private void StartFallWatch()
         {
-            if (!trackFloorContact) return;
-            if (floorLayers.value == 0) return;
-            if (onlyAfterFirstGrab && !_everGrabbed) return;
-            if (Time.time - _lastFloorLogTime < floorCooldown) return;
+            if (!trackFloorContact || floorLayers.value == 0 || _body == null) return;
 
-            // Is the thing we hit on a floor layer?
-            if ((floorLayers.value & (1 << collision.gameObject.layer)) == 0) return;
+            _watchingFall = true;
+            _releasedAt = Time.time;
+            _releaseHeight = _body.worldCenterOfMass.y;
+            _lastCenter = _body.worldCenterOfMass;
+            _fastestFall = 0f;
+            _lastFloorContactAt = -999f;
+            _floorName = "";
+        }
 
-            float impactSpeed = collision.relativeVelocity.magnitude;
-            if (impactSpeed < minImpactSpeed) return;
+        /// <summary>
+        /// A drop = after the last hand let go, the item's centre came down at least
+        /// minFallHeight and it landed on the floor. Going by height and not by the
+        /// first contact also catches a tall item (mop, ladder) that already touched
+        /// the floor when it was let go and then tipped over. Putting an item down
+        /// barely lowers it, so that doesn't count. Once per release.
+        /// </summary>
+        private void FixedUpdate()
+        {
+            if (!_watchingFall) return;
 
-            _lastFloorLogTime = Time.time;
+            Vector3 center = _body.worldCenterOfMass;
+            float step = Vector3.Distance(center, _lastCenter);
+            _lastCenter = center;
+
+            // Put back at its start position (e.g. after going through a wall), not a fall.
+            if (step > TeleportStep)
+            {
+                _watchingFall = false;
+                return;
+            }
+
+            float fallSpeed = -_body.linearVelocity.y;
+            _fastestFall = Mathf.Max(_fastestFall, fallSpeed);
+
+            bool onFloor = Time.fixedTime - _lastFloorContactAt <= Time.fixedDeltaTime * 2f;
+            float fallen = _releaseHeight - center.y;
+            if (!onFloor || fallen < minFallHeight || fallSpeed > LandedSpeed) return;
+
+            _watchingFall = false;
+            LogDrop(fallen);
+        }
+
+        private void LogDrop(float fallen)
+        {
+            if (Manager == null) return;
+
+            // Packed after it was let go: the bag carried it down.
+            foreach (string packed in Manager.BagContents)
+                if (packed == ItemName) return;
+
             _dropCount++;
 
-            bool wasHeld = _selectCount > 0;
-
-            Manager?.LogItemDropped(ItemName, impactSpeed,
-                $"surface={collision.gameObject.name}"
-                + $"|speed_ms={impactSpeed.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}"
-                + $"|still_held={(wasHeld ? 1 : 0)}"
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+            Manager.LogItemDropped(ItemName, _fastestFall,
+                $"surface={_floorName}"
+                + $"|speed_ms={_fastestFall.ToString("F2", inv)}"
+                + $"|fall_m={fallen.ToString("F2", inv)}"
+                + $"|since_release_s={(Time.time - _releasedAt).ToString("F2", inv)}"
                 + $"|drop_number={_dropCount}");
+        }
+
+        // Unity delivers these to the GameObject carrying the Rigidbody, which is
+        // why Awake warns when that is not this object.
+        private void OnCollisionEnter(Collision collision) => NoteFloorContact(collision);
+        private void OnCollisionStay(Collision collision) => NoteFloorContact(collision);
+
+        private void NoteFloorContact(Collision collision)
+        {
+            if (!_watchingFall) return;
+            if ((floorLayers.value & (1 << collision.gameObject.layer)) == 0) return;
+
+            _lastFloorContactAt = Time.fixedTime;
+            _floorName = collision.gameObject.name;
         }
 
         private string ResolveItemName()

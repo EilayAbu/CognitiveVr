@@ -84,6 +84,8 @@ namespace CognitiveVR.Data
         [SerializeField] private CognitiveVR.Tasks.ToasterDataBridge toasterBridge;
         [SerializeField] private CognitiveVR.Tasks.WindowPuddleTaskBridge windowPuddleBridge;
         [SerializeField] private CognitiveVR.Tasks.KeyTaskBridge keyTaskBridge;
+        [Tooltip("The front door. Empty = the active DoorStateEvents whose item name is \"Door\".")]
+        [SerializeField] private DoorStateEvents frontDoor;
 
         [Header("Continuous Tracking")]
         [Tooltip("Seconds between head pose samples written to the CSV. 0 = disabled.")]
@@ -151,6 +153,10 @@ namespace CognitiveVR.Data
         private bool _hasHeadPathAnchor;
         private float _headPathMeters;
 
+        private const string FrontDoorName = "Door";
+        private float _doorOpenedAt = -1f;   // t_logger_s, -1 = closed
+        private int _doorOpenCount;
+
         // Logger time at which SessionTimer.StartSession() fired. -1 = never.
         // This is the bridge between the two CSV clocks:
         //   t_session_s = t_logger_s - sessionStartLoggerSeconds
@@ -195,6 +201,7 @@ namespace CognitiveVR.Data
             // RegisterGuideSummary() once it becomes active (push model).
             if (windowPuddleBridge == null) windowPuddleBridge = FindFirstObjectByType<CognitiveVR.Tasks.WindowPuddleTaskBridge>();
             if (keyTaskBridge == null) keyTaskBridge = FindFirstObjectByType<CognitiveVR.Tasks.KeyTaskBridge>();
+            if (frontDoor == null) frontDoor = FindFrontDoor();
 
             OpenLogFile();
         }
@@ -213,6 +220,12 @@ namespace CognitiveVR.Data
             {
                 backpack.WhenItemEntered += HandleBackpackItemEntered;
                 backpack.WhenItemExited += HandleBackpackItemExited;
+            }
+
+            if (frontDoor != null)
+            {
+                frontDoor.DoorOpened += HandleDoorOpened;
+                frontDoor.DoorClosed += HandleDoorClosed;
             }
 
             // Note: gaze and freeze rows are written by GazeObjectTracker itself
@@ -234,6 +247,12 @@ namespace CognitiveVR.Data
             {
                 backpack.WhenItemEntered -= HandleBackpackItemEntered;
                 backpack.WhenItemExited -= HandleBackpackItemExited;
+            }
+
+            if (frontDoor != null)
+            {
+                frontDoor.DoorOpened -= HandleDoorOpened;
+                frontDoor.DoorClosed -= HandleDoorClosed;
             }
         }
 
@@ -501,7 +520,7 @@ namespace CognitiveVR.Data
         }
 
         /// <summary>
-        /// An item hit the floor. Counted per item in the JSON summary so you can
+        /// An item was let go and fell to the floor. Counted per item in the JSON summary so you can
         /// see who fumbled what, and how often.
         /// </summary>
         public void LogItemDropped(string itemName, float impactSpeed, string details)
@@ -608,8 +627,16 @@ namespace CognitiveVR.Data
             if (_sessionStartLoggerSeconds < 0f)
                 _sessionStartLoggerSeconds = LoggerElapsed;
 
-            Log("session", "session_start", "", null,
-                sessionTimer != null ? $"wall_clock_start={sessionTimer.WallClockFormatted}" : null);
+            // The phone may still be inactive here, so look for it directly.
+            CognitiveVR.Phone.PhoneSessionEventBridge phone = _phoneBridge != null
+                ? _phoneBridge
+                : FindFirstObjectByType<CognitiveVR.Phone.PhoneSessionEventBridge>(FindObjectsInactive.Include);
+
+            var details = new List<string>();
+            if (sessionTimer != null) details.Add($"wall_clock_start={sessionTimer.WallClockFormatted}");
+            if (phone != null) details.Add(phone.ReadSettings);
+
+            Log("session", "session_start", "", null, string.Join("|", details));
 
             FindBagTaskItems();
         }
@@ -672,6 +699,44 @@ namespace CognitiveVR.Data
         private void HandleTimeWarning(float elapsed)
         {
             Log("session", "time_warning", "", elapsed, null);
+        }
+
+        // ------------------------------------------------------------------ //
+        // Front door
+        // ------------------------------------------------------------------ //
+
+        private static DoorStateEvents FindFrontDoor()
+        {
+            foreach (DoorStateEvents door in FindObjectsByType<DoorStateEvents>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                ItemUsageTracker item = door.enabled ? door.GetComponent<ItemUsageTracker>() : null;
+                if (item != null && item.ItemName == FrontDoorName) return door;
+            }
+
+            Debug.LogWarning($"[{nameof(ExperimentDataManager)}] No front door found. door_opened / door_closed won't be logged.");
+            return null;
+        }
+
+        /// <summary>door_opened: every time, whoever it is for. value = how many times so far.</summary>
+        private void HandleDoorOpened()
+        {
+            // Nothing counts before Start, and the door may still swing after the exit.
+            if (!HasSessionStarted || _loggingClosed) return;
+
+            _doorOpenedAt = LoggerElapsed;
+            _doorOpenCount++;
+            Log("task", "door_opened", FrontDoorName, _doorOpenCount, $"open_number={_doorOpenCount}");
+        }
+
+        /// <summary>door_closed: value = seconds it was open.</summary>
+        private void HandleDoorClosed()
+        {
+            if (_doorOpenedAt < 0f || _loggingClosed) return;
+
+            float open = LoggerElapsed - _doorOpenedAt;
+            _doorOpenedAt = -1f;
+            Log("task", "door_closed", FrontDoorName, open,
+                $"open_number={_doorOpenCount}|open_s={open.ToString("F2", Inv)}");
         }
 
         private void HandleBackpackItemEntered(string itemName, BackpackSlot slot)

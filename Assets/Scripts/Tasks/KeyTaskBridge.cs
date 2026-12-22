@@ -32,7 +32,7 @@ namespace CognitiveVR.Tasks
     ///    IsVisitingStool); nothing counts before Start or after the solve.
     ///    The StoolStandZone trigger events are not used for counting: the
     ///    player capsule reaches that trigger from the toaster.)
-    ///   key_taken_by_hand     - the key was grabbed directly (stool route).
+    ///   key_taken_by_hand     - the key was grabbed directly, with or without the stool.
     ///   key_task_solved       - the task is done. value = t_logger_s. See
     ///                           RegisterSolved for the field list.
     ///   key_first_seen        - the player looked at the key for the first
@@ -329,7 +329,8 @@ namespace CognitiveVR.Tasks
             Manager?.Log("task", "key_taken_by_hand", logName, null,
                 _summary.triedLadder ? "after_ladder_zone=1" : "after_ladder_zone=0");
 
-            RegisterSolved("ladder"); // taken directly, which needs the ladder
+            // Taken directly: from the ladder if the player is at it right now, else from the floor.
+            RegisterSolved(_currentZoneEnterAt >= 0f || IsVisitingStool() ? "ladder" : "hand");
         }
 
         // ------------------------------------------------------------------ //
@@ -525,7 +526,7 @@ namespace CognitiveVR.Tasks
             EndStoolVisit();
 
             // key_task_solved - one row, value = t_logger_s of the solve.
-            //   method             how it was solved: ladder (key taken directly) | umbrella | mop | ...
+            //   method             how it was solved: ladder (taken directly, at the ladder) | hand (taken directly, not at the ladder) | umbrella | mop | ...
             //   solve_s            t_session_s of the solve (seconds since the session started)
             //   since_first_seen_s seconds from the first look at the key to the solve
             //   first_attempt      first thing tried: ladder | reach | umbrella | mop | ...
@@ -573,7 +574,7 @@ namespace CognitiveVR.Tasks
         {
             // Outcome.
             public bool solved;
-            public string solvedMethod = "none"; // tool name ("umbrella", "mop"), "ladder" (taken directly) or "none"
+            public string solvedMethod = "none"; // tool name ("umbrella", "mop"), "ladder" (taken directly at the ladder), "hand" (taken directly without it) or "none"
             public float solvedAt = -1f;
 
             // Which route was tried first: tool name, "ladder", "reach" or "".

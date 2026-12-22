@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Oculus.Interaction;
 using UnityEngine;
 
@@ -9,15 +10,21 @@ namespace CognitiveVR.Tasks
     /// The toast GameObject must be tagged "toast".
     ///
     /// When the toast is released (Meta ISDK Unselect) while inside this zone,
-    /// it is snapped to the anchor pose and frozen (kinematic, zero velocity)
-    /// so it does not jitter or drift out of place. Grabbing it again unfreezes
-    /// it so the player can pull it back out.
+    /// it is snapped to the anchor pose and frozen (all constraints, zero
+    /// velocity) so it does not jitter or drift out of place. Grabbing it again
+    /// unfreezes it so the player can pull it back out.
+    ///
+    /// The toast counts as taken out only after it has stayed out for
+    /// <see cref="_exitSettleDelay"/>, so a toast shaking at the edge is not
+    /// reported as taken out and put back.
     /// </summary>
     [RequireComponent(typeof(Collider))]
     public class ToasterTriggerZone : MonoBehaviour
     {
         [Tooltip("Pose the toast snaps to when released inside the zone. Defaults to this object's transform when left empty.")]
         [SerializeField] private Transform _snapAnchor;
+        [Tooltip("Seconds the toast must stay outside before it counts as taken out.")]
+        [SerializeField, Min(0f)] private float _exitSettleDelay = 0.2f;
         [SerializeField] private bool enableDebugLogs = true;
 
         private ToasterController _controller;
@@ -26,17 +33,19 @@ namespace CognitiveVR.Tasks
         private Grabbable _grabbable;
         private Rigidbody _toastRigidbody;
 
-        private bool _cachedRigidbodyState;
-        private bool _originalUseGravity;
-        private bool _originalIsKinematic;
+        private RigidbodyConstraints _originalConstraints;
         private bool _isFrozen;
 
+        private readonly HashSet<Collider> _collidersInside = new HashSet<Collider>();
+        private bool _reportedInside;   // what the controller was last told
+        private float _outsideTimer;
+
         /// <summary>True while a toast is currently tracked inside this zone.</summary>
-        public bool IsTrackingToast => _toast != null;
+        public bool IsTrackingToast => _toast != null && _collidersInside.Count > 0;
 
         /// <summary>True while this specific toast root is tracked inside the zone.</summary>
         public bool IsTracking(GameObject toast) =>
-            _toast != null && toast != null && _toast == toast;
+            IsTrackingToast && toast != null && _toast == toast;
 
         private void Awake()
         {
@@ -50,7 +59,23 @@ namespace CognitiveVR.Tasks
 
         private void OnDisable()
         {
+            UnfreezeToast();
             Unsubscribe();
+            _collidersInside.Clear();
+            _reportedInside = false;
+        }
+
+        private void Update()
+        {
+            if (!_reportedInside || _collidersInside.Count > 0) return;
+
+            _outsideTimer += Time.deltaTime;
+            if (_outsideTimer < _exitSettleDelay) return;
+
+            _reportedInside = false;
+            UnfreezeToast();
+            Unsubscribe();
+            _controller?.NotifyToastExited();
         }
 
         private void OnTriggerEnter(Collider other)
@@ -61,7 +86,14 @@ namespace CognitiveVR.Tasks
             if (enableDebugLogs)
                 Debug.Log($"[ToasterTriggerZone] Toast entered trigger: {other.name}", other);
 
+            _collidersInside.Add(other);
+            _outsideTimer = 0f;
             TrackToast(other);
+
+            // Back before the exit was reported: it never counted as out.
+            if (_reportedInside) return;
+
+            _reportedInside = true;
             _controller?.NotifyToastEntered(_toast != null ? _toast : other.gameObject);
         }
 
@@ -73,9 +105,9 @@ namespace CognitiveVR.Tasks
             if (enableDebugLogs)
                 Debug.Log($"[ToasterTriggerZone] Toast exited trigger: {other.name}", other);
 
-            UnfreezeToast();
-            Unsubscribe();
-            _controller?.NotifyToastExited();
+            // Reported from Update once the toast has really stayed out.
+            _collidersInside.Remove(other);
+            _outsideTimer = 0f;
         }
 
         private void TrackToast(Collider other)
@@ -88,13 +120,12 @@ namespace CognitiveVR.Tasks
             if (_toast == toastRoot && _grabbable == grabbable)
                 return;
 
+            UnfreezeToast();
             Unsubscribe();
 
             _toast = toastRoot;
             _grabbable = grabbable;
             _toastRigidbody = other.GetComponentInParent<Rigidbody>();
-            _cachedRigidbodyState = false;
-            _isFrozen = false;
 
             if (_grabbable != null)
             {
@@ -124,21 +155,31 @@ namespace CognitiveVR.Tasks
         /// Snap the tracked toast to the anchor pose and freeze it in place.
         /// Also usable from a UnityEvent (e.g. a Grabbable pointer event or
         /// InteractableUnityEventWrapper.WhenUnselect) if wired in the Inspector.
+        ///
+        /// Freezes with constraints and not isKinematic: the Grabbable saves
+        /// isKinematic when the toast is grabbed, before we can unfreeze it, and
+        /// puts it back on release. A kinematic freeze left the toast floating.
         /// </summary>
         public void SnapToastIntoPlace()
         {
-            if (_toast == null || _snapAnchor == null)
+            // Let go just after leaving: the exit isn't reported yet, but it is out.
+            if (!IsTrackingToast || _snapAnchor == null)
                 return;
 
             _toast.transform.SetPositionAndRotation(_snapAnchor.position, _snapAnchor.rotation);
 
             if (_toastRigidbody != null)
             {
-                CacheRigidbodyStateIfNeeded();
-                _toastRigidbody.linearVelocity = Vector3.zero;
-                _toastRigidbody.angularVelocity = Vector3.zero;
-                _toastRigidbody.useGravity = false;
-                _toastRigidbody.isKinematic = true;
+                if (!_isFrozen)
+                    _originalConstraints = _toastRigidbody.constraints;
+
+                if (!_toastRigidbody.isKinematic)
+                {
+                    _toastRigidbody.linearVelocity = Vector3.zero;
+                    _toastRigidbody.angularVelocity = Vector3.zero;
+                }
+
+                _toastRigidbody.constraints = RigidbodyConstraints.FreezeAll;
             }
 
             _isFrozen = true;
@@ -163,26 +204,12 @@ namespace CognitiveVR.Tasks
             if (!_isFrozen || _toastRigidbody == null)
                 return;
 
-            if (_cachedRigidbodyState)
-            {
-                _toastRigidbody.isKinematic = _originalIsKinematic;
-                _toastRigidbody.useGravity = _originalUseGravity;
-            }
-
+            _toastRigidbody.constraints = _originalConstraints;
+            _toastRigidbody.WakeUp();
             _isFrozen = false;
 
             if (enableDebugLogs)
                 Debug.Log($"[ToasterTriggerZone] Unfroze toast '{_toast?.name}'.", _toast);
-        }
-
-        private void CacheRigidbodyStateIfNeeded()
-        {
-            if (_cachedRigidbodyState || _toastRigidbody == null)
-                return;
-
-            _originalUseGravity = _toastRigidbody.useGravity;
-            _originalIsKinematic = _toastRigidbody.isKinematic;
-            _cachedRigidbodyState = true;
         }
 
         private void Unsubscribe()
@@ -193,7 +220,6 @@ namespace CognitiveVR.Tasks
             _grabbable = null;
             _toast = null;
             _toastRigidbody = null;
-            _cachedRigidbodyState = false;
             _isFrozen = false;
         }
     }
